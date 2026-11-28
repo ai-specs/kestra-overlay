@@ -579,7 +579,7 @@ new file mode 100644
 index 0000000..150a2dc
 --- /dev/null
 +++ b/webserver/src/test/java/io/kestra/webserver/oidc/OidcApplicationGroupTokenIssuanceTest.java
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,116 @@
 +package io.kestra.webserver.oidc;
 +
 +import com.fasterxml.jackson.databind.ObjectMapper;
@@ -639,11 +639,24 @@ index 0000000..150a2dc
 +        assertThatThrownBy(()->service.validateAccessToken(tokens.getAccessToken().getValue())).isInstanceOf(RuntimeException.class);
 +    }
 +
++
++    @Test void refreshNarrowsRevokedSubjectGrantsWhenProtocolOnlyScopeIsRequested()throws Exception {
++        var projection=projection(Set.of("read"),1);var service=service(projection,declarations());
++        var tokens=service.issueAuthorizationTokens("ui",user(),new Scope("openid","read"),null,null,"application-group-v1.applicationGroup.1.code");
++        var refresh=service.findByValue(tokens.getRefreshToken().getValue()).orElseThrow();
++        when(projection.current(any(),any())).thenReturn(state(Set.of(),2));
++        var refreshed=service.rotateRefreshToken(refresh,user(),new Scope("openid"));
++        var claims=service.validateAccessToken(refreshed.getAccessToken().getValue());
++        var claim=(Map<?,?>)claims.getClaim("kestra_application_group_v1");
++        assertThat((java.util.Collection<?>)claim.get("application_group_scopes")).isEmpty();
++        assertThat(claims.getStringClaim("scope")).contains("openid").doesNotContain("read");
++        assertThat(service.findByValue(refresh.value()).orElseThrow().revoked()).isTrue();
++    }
 +    private OidcTokenService service(ApplicationGroupProtocolProjectionV1 projection,ApplicationScopeDeclarationsV1 declarations)throws Exception {
 +        var configuration=new OidcConfiguration();configuration.setIssuer(ISSUER);
 +        try(var connection=dataSource().getConnection();var statement=connection.createStatement()) {
 +            statement.execute("INSERT INTO oidc_user(username,name,email) VALUES('alice','Alice','alice@example.invalid') ON CONFLICT(username) DO UPDATE SET user_state='ACTIVE',authentication_version=0");
-+            statement.execute("INSERT INTO oidc_client(client_id,client_secret,client_kind,scopes,active) VALUES('ui','secret','system','[\"openid\",\"profile\"]',true) ON CONFLICT(client_id) DO UPDATE SET active=true,client_kind='system',client_secret='secret',scopes='[\"openid\",\"profile\"]'");
++            statement.execute("INSERT INTO oidc_client(client_id,client_secret,client_kind,scopes,active) VALUES('ui','secret','system','[\"openid\",\"profile\",\"kestra:application-group-scopes\"]',true) ON CONFLICT(client_id) DO UPDATE SET active=true,client_kind='system',client_secret='secret',scopes='[\"openid\",\"profile\",\"kestra:application-group-scopes\"]'");
 +            statement.execute("INSERT INTO oidc_authorization_code(code,client_id,subject,redirect_uri,expires_at,used,authentication_version) VALUES('application-group-v1.applicationGroup.1.code','ui','alice','https://identity.example.invalid/callback',now()+interval '5 minutes',true,0) ON CONFLICT(code) DO UPDATE SET used=true,authentication_version=0");
 +        }
 +        var mapper=new ObjectMapper();

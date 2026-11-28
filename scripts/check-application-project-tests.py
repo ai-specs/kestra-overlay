@@ -111,7 +111,7 @@ REQUIRED = {
     "io.kestra.webserver.oidc.OidcTrustedIdentityTest": 13,
     "io.kestra.webserver.oidc.OidcProtocolProjectionAuthorizationTest": 12,
     "io.kestra.webserver.oidc.OidcPendingClientConsentTest": 5,
-    "io.kestra.webserver.oidc.OidcApplicationGroupTokenIssuanceTest": 4,
+    "io.kestra.webserver.oidc.OidcApplicationGroupTokenIssuanceTest": 5,
     "io.kestra.webserver.oidc.OidcApplicationGroupIntegrationTest": 9,
     "io.kestra.webserver.rbac.AuthorizationEvaluationApplicationGroupTest": 2,
     "io.kestra.webserver.rbac.ExtensionResourceAdapterTest": 2,

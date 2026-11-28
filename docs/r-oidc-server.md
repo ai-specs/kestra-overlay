@@ -596,6 +596,8 @@ access/UI 身份因版本不匹配而拒绝，用户必须重新生产登录，�
 精确 `resource`，无资源 access 和 ID token 不附加该值；JWT aud 分别仍为精确资源或clientId。
 旧 code/refresh 不得凭新解释扩大资源范围；资源列表收窄后旧带资源
 凭据继续按当前投影拒绝。元数据空态不赋权，不改变 protocol scope 与应用 scope 分层。
+refresh 重新验证当前投影；客户端可在撤权后请求协议 scope 子集，服务端签发当前
+组与 epoch，不恢复旧授权。旧 refresh 仍绑定原组与协议版本，但不要求保留旧 epoch。
 
 拟定独立正反探针：① approved 且资源空集的纯投影合法；② 标准登录和配置 UI 的精确
 clientId audience 成功，错误/额外 client audience 拒绝；③ 未请求 resource 的 access JWT
