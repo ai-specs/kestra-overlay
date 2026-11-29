@@ -576,10 +576,10 @@ index 0000000..647a452
 +}
 diff --git a/webserver/src/test/java/io/kestra/webserver/oidc/OidcApplicationGroupTokenIssuanceTest.java b/webserver/src/test/java/io/kestra/webserver/oidc/OidcApplicationGroupTokenIssuanceTest.java
 new file mode 100644
-index 0000000..150a2dc
+index 0000000..be065a0
 --- /dev/null
 +++ b/webserver/src/test/java/io/kestra/webserver/oidc/OidcApplicationGroupTokenIssuanceTest.java
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,115 @@
 +package io.kestra.webserver.oidc;
 +
 +import com.fasterxml.jackson.databind.ObjectMapper;
@@ -640,17 +640,16 @@ index 0000000..150a2dc
 +    }
 +
 +
-+    @Test void refreshNarrowsRevokedSubjectGrantsWhenProtocolOnlyScopeIsRequested()throws Exception {
++    @Test void rejectsOldEpochRefreshEvenWhenOnlyProtocolScopeIsRequested()throws Exception {
 +        var projection=projection(Set.of("read"),1);var service=service(projection,declarations());
 +        var tokens=service.issueAuthorizationTokens("ui",user(),new Scope("openid","read"),null,null,"application-group-v1.applicationGroup.1.code");
 +        var refresh=service.findByValue(tokens.getRefreshToken().getValue()).orElseThrow();
 +        when(projection.current(any(),any())).thenReturn(state(Set.of(),2));
-+        var refreshed=service.rotateRefreshToken(refresh,user(),new Scope("openid"));
-+        var claims=service.validateAccessToken(refreshed.getAccessToken().getValue());
-+        var claim=(Map<?,?>)claims.getClaim("kestra_application_group_v1");
-+        assertThat((java.util.Collection<?>)claim.get("application_group_scopes")).isEmpty();
-+        assertThat(claims.getStringClaim("scope")).contains("openid").doesNotContain("read");
-+        assertThat(service.findByValue(refresh.value()).orElseThrow().revoked()).isTrue();
++        long before=tokenCount();
++        assertThatThrownBy(()->service.rotateRefreshToken(refresh,user(),new Scope("openid")))
++            .isInstanceOf(OidcException.class);
++        assertThat(tokenCount()).isEqualTo(before);
++        assertThat(service.findByValue(refresh.value()).orElseThrow().revoked()).isFalse();
 +    }
 +    private OidcTokenService service(ApplicationGroupProtocolProjectionV1 projection,ApplicationScopeDeclarationsV1 declarations)throws Exception {
 +        var configuration=new OidcConfiguration();configuration.setIssuer(ISSUER);

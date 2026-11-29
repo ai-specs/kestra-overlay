@@ -617,7 +617,7 @@ index 9885dcd..2ff881d 100644
 +                }
 +                var
 +applicationGroupClaim = authorization.claim();
-+                if(applicationGroups) requireGroupBinding(code,applicationGroupClaim,false);
++                if(applicationGroups) requireGroupBinding(code,applicationGroupClaim);
 +                validateApplicationGroupAudience(connection, applicationGroupClaim, clientId, user.sub(), resource);
 +                var
 + access = issueAccessToken(connection, clientId, user.sub(), user.name(), user.email(), user.roles(), scope, resource
@@ -771,7 +771,7 @@ index 9885dcd..2ff881d 100644
 +                refreshScopes.remove(ApplicationGroupScopeIssuance.UI_SELECTOR);
 +                final var authorization = applicationGroupAuthorization(connection, stored.clientId(), user.sub(), refreshScopes);
 +                final var applicationGroupClaim = authorization.claim();
-+                if(applicationGroups) requireGroupBinding(stored.value(),applicationGroupClaim,true);
++                if(applicationGroups) requireGroupBinding(stored.value(),applicationGroupClaim);
 +                validateApplicationGroupAudience(connection, applicationGroupClaim, stored.clientId(), user.sub(), stored.resource());
 +
 +                final var access = issueAccessToken(connection, stored.clientId(), user.sub(), user.name(), user.email(),
@@ -829,7 +829,7 @@ index 9885dcd..2ff881d 100644
 +                }
 +            }
 +            if(authorization.claim()==null) {
-+                requireGroupBinding(code,null,false);
++                requireGroupBinding(code,null);
 +                return code;
 +            }
 +            if(code==null || code.isBlank() || code.startsWith("application-group-v1.") || code.startsWith("application-group-v2."))throw new OidcException(OAuth2Error.INVALID_GRANT);
@@ -955,9 +955,9 @@ index 9885dcd..2ff881d 100644
 +        return claim.containsKey(OidcApplicationGroupProjection.AUDIENCE_VERSION)?"application-group-v2.":"application-group-v1.";
 +    }
 +
-+    private static void requireGroupBinding(String credential,Map<String,Object> claim,boolean refresh) {
++    private static void requireGroupBinding(String credential,Map<String,Object> claim) {
 +        if(credential==null || claim==null && (credential.startsWith("application-group-v1.") || credential.startsWith("application-group-v2."))
-+            || claim!=null && !credential.startsWith(groupCredentialPrefix(claim)+claim.get("application_group_id")+(refresh?"":"."+claim.get("authorization_version"))+"."))
++            || claim!=null && !credential.startsWith(groupCredentialPrefix(claim)+claim.get("application_group_id")+"."+claim.get("authorization_version")+"."))
 +            throw new OidcException(OAuth2Error.INVALID_GRANT);
 +    }
 +
