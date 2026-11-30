@@ -2,7 +2,7 @@
 # 消费扩展仓: ai-specs/kestra-plugin-rbac
 # 状态: core
 # 来源: v2.0.11上下文适配（保留上游行为）； 新写；维护者2026-11-18接收的宿主公开契约修复，不含插件业务模型
-# 触达上游文件: 19 个
+# 触达上游文件: 18 个
 # 移除条件: 上游提供等价相关DNF补集代数与查询执行机制
 diff --git a/core/src/main/java/io/kestra/core/models/NamespaceDomain.java b/core/src/main/java/io/kestra/core/models/NamespaceDomain.java
 new file mode 100644
@@ -192,19 +192,6 @@ index ff93e8a..7454f2b 100644
          Field<String> column = field(namespaceColumn, String.class);
          AccessScope scope = namespaceAccessControl().
  namespaceScopeWithResourceDomains
-@@ -882,6 +882,12 @@ allowed =
-         throw new UnsupportedOperationException("formatDateField() not implemented");
-     }
-
-+    protected Condition aclCondition(Resource resource, String namespaceColumn) {
-+        var structured = namespaceAccessControl().structuredDomain(resource);
-+        return structured == null ? legacyAclCondition(resource, namespaceColumn) : NamespaceDomainCondition.compile(structured,
-+            field(namespaceColumn, String.class), resource == Resource.FLOW || resource == Resource.EXECUTION ? field("id", String.class) : null);
-+    }
-+
-     protected <F extends Enum<F>> List<Field<Date>> generateDateFields(
-         DataFilter<F, ? extends ColumnDescriptor<F>> descriptors,
-         Map<F, String> fieldsMapping,
 diff --git a/jdbc/src/main/java/io/kestra/jdbc/repository/NamespaceDomainCondition.java b/jdbc/src/main/java/io/kestra/jdbc/repository/NamespaceDomainCondition.java
 new file mode 100644
 index 0000000..d18f7bc
@@ -423,41 +410,6 @@ index be3ab52..c38cc4d 100644
          }
 
          private
-diff --git a/webserver/src/main/java/io/kestra/webserver/rbac/TypedAuthorizationGate.java b/webserver/src/main/java/io/kestra/webserver/rbac/TypedAuthorizationGate.java
-index ca2e4aa..0fa1d3e 100644
---- a/webserver/src/main/java/io/kestra/webserver/rbac/TypedAuthorizationGate.java
-+++ b/webserver/src/main/java/io/kestra/webserver/rbac/TypedAuthorizationGate.java
-@@ -47,10 +47,28 @@ public final class TypedAuthorizationGate {
-             return Mono.from(io.micronaut.core.async.propagation.ReactivePropagation.propagate(
-                 io.kestra.core.repositories.AuthorizationEvaluationContext.capture(context), Mono.fromFuture(stage.toCompletableFuture(), true)))
-                 .map(decision -> {
-+                    if (decision.contractVersion() != CONTRACT_VERSION) return Decision.deny("Unsupported policy version");
-                     if (!decision.allowed()) return Decision.deny(decision.reason());
-                     QueryDomain effective = operation.queryDomain().intersect(decision.scope());
--                    if (operation.namespace() != null && !effective.contains(operation.namespace()))
--                        return Decision.deny("Resource is outside authorized scope");
-+                    if (operation.namespace() == null && effective.structuredDomain() != null
-+                        && (operation.coverage() == Coverage.SINGLE || operation.resource() == Resource.AI || operation.resource() == Resource.METADATA || operation.resource() == Resource.MCP_SERVER)
-+                        && (effective.effectiveDomain().terms().stream().anyMatch(term -> term.universe() != io.kestra.core.models.NamespaceDomain.Universe.TENANT)
-+                            || operation.coverage() != Coverage.COMPLETE_QUERY && !effective.resourceAllowed(null, operation.resourceId())))
-+                        return Decision.deny("Tenant resource requires a tenant domain");
-+                    if (operation.coverage() == Coverage.COMPLETE_QUERY
-+                        && effective.effectiveDomain().terms().stream().anyMatch(term ->
-+                            term.universe() == io.kestra.core.models.NamespaceDomain.Universe.TENANT
-+                                && operation.resource() != Resource.METADATA && operation.resource() != Resource.MCP_SERVER && operation.resource() != Resource.AI
-+                            || term.idScope() == io.kestra.core.models.NamespaceDomain.IdScope.RESTRICTED_IDS
-+                                && operation.resource() != Resource.FLOW && operation.resource() != Resource.EXECUTION && operation.resource() != Resource.MCP_SERVER))
-+                        return Decision.deny("Unsupported query domain");
-+                    if (operation.namespace() != null) {
-+                        boolean namespaceAllowed = effective.effectiveDomain().terms().stream().anyMatch(term -> term.namespaceAllowed(operation.namespace())
-+                            && (term.idScope() == io.kestra.core.models.NamespaceDomain.IdScope.ALL_IDS || !term.resourceIds().isEmpty()));
-+                        if (!namespaceAllowed) return Decision.deny("Resource is outside authorized scope");
-+                        if (operation.coverage() != Coverage.COMPLETE_QUERY && !effective.resourceAllowed(operation.namespace(), operation.resourceId()))
-+                            return Decision.deny("Resource is outside authorized scope");
-+                    }
-                     return Decision.allow(effective);
-                 });
-         }).timeout(Duration.ofSeconds(5))
 diff --git a/webserver/src/main/java/io/kestra/webserver/rbac/TypedLogAccessControl.java b/webserver/src/main/java/io/kestra/webserver/rbac/TypedLogAccessControl.java
 index aac1cd4..9446c86 100644
 --- a/webserver/src/main/java/io/kestra/webserver/rbac/TypedLogAccessControl.java

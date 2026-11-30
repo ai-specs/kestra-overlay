@@ -59,6 +59,8 @@ for suite, expected in {
     "AuthorizationEvaluationApplicationGroupTest": 2,
     "ExtensionResourceAdapterTest": 2,
     "TypedResourceDomainBoundaryTest": 3,
+    "NamespaceFileDomainTest": 5,
+    "NamespaceFileMetadataDomainTest": 3,
     "QueryDomainFailClosedTest": 4,
 }.items():
     report = ET.parse(results / f"TEST-io.kestra.webserver.rbac.{suite}.xml").getroot()

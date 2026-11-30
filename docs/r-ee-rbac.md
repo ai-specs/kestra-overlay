@@ -1,4 +1,45 @@
+## REQ-0416：namespace file 受限路径查询与精确读取（已接收，本地验证中、未发布）
+
+消费项目为 `kestra-plugin-amis-apps`。主控在 root06 生产组合模式 B 中确认文件树请求
+返回 403：RBAC 的 READ/LIST 求交产生受限文件路径域，0401 typed gate 拒绝
+`NAMESPACE_FILE COMPLETE_QUERY`。即使仅放开 gate，metadata JDBC 查询仍未绑定路径字段，
+`NamespaceDomainCondition` 在受限 ID 配合空 ID 字段时继续拒绝。该运行证据由部署主控
+提供，本仓不读取消费项目源码或 jar 作为构建输入，也不将其记为本仓已执行测试。
+
+主控已接收入口 B 最小契约：沿用 typed V2、评估生命周期和现有 metadata repository，
+允许 namespace 域内 `NAMESPACE_FILE` 的受限 ID 完整查询；将
+`NAMESPACE_FILE_METADATA` 的资源选择字段适配为 `path`，不是 `id`；补齐对应查询能力
+白名单与精确 READ 适配。每个 namespace/path term 的关联、排除与求交必须保持。
+授权条件必须与原 tenant、当前/历史 revision 及其他查询条件求 AND，在分页和 total 前
+执行；不得移除旧过滤或放宽其他未适配资源。文件路径以存储规范路径精确比较，不把
+路径字符串解释为前缀许可。原生写入和删除授权保持不变。
+
+0410 只提供认证后入口，不能代替文件权限。0414 是 Flow READ/EXECUTE 驱动的单文件
+运行读取，不授予列表或原生管理权限；其私有 Owner metadata 域不得用于本需求。
+overlay 只负责通用 gate、存储字段及精确读取适配。READ/LIST 策略组合归授权扩展；
+文件树、编辑器、内容解释、缓存与 AMIS 模型归消费项目。无新业务 API、策略模型或 jar
+构建依赖。旧镜像继续拒绝，不提供绕过回退；上游升级必须重验 path、tenant、revision
+和所有调用方能力白名单。
+
+宿主独立门必须覆盖：受限路径 LIST 和精确 READ、namespace/path 关联反例、同名跨域
+路径、exact/subtree/排除、多 term、ALL_IDS、分页与 total、实际 metadata 当前/历史
+revision 及 tenant 隔离、未知资源与空 ID 字段拒绝、身份和组件失败、取消与撤权、模式 A
+及 0414 回归。拒绝必须检查零内容 I/O 或零写入副作用。新增矩阵必须具名并进入精确
+数量门，失败报告保留。完整 local-ci、独立镜像门和正式 CI/发布依次完成后，消费项目
+才可使用正式产物；本轮仅授权本地实施，不提交、推送或发布。部署仓随后用精确镜像
+digest 和 jar hash 重跑 root06，核对完整列表、逐文件允许/拒绝及只读/修改分离。
+
 ## v2.0.13 升级说明
+
+REQ-0416 本地验证记录（2026-11-30，未提交、未发布）：原宿主自有五项红例四失败、
+一通过、零跳过；最终定向30项全部通过。新增 NamespaceFileDomainTest 五项和
+NamespaceFileMetadataDomainTest 三项覆盖 gate、SQL path、精确 READ、deleted、路径
+前缀/子串拒绝、跨 namespace 同路径、tenant/revision、撤权及取消关闭。完整 local-ci
+通过，webserver710项零失败/错误、2项既有镜像专用跳过不计通过；UI160与偏好31通过。
+归属迁移涉及0401的Gate/JDBC函数、0402同源SYSTEM拒绝行和0405查询能力函数，其余
+文件段保持原字节。结构15/0、实际apply17/0，70/70补丁重放；459个全触达文件在dev、
+verify和独立重放树逐字节一致。详细本地证据位于本次独占worktree的
+`.work/owner/`，不是正式CI或部署组合报告。宿主镜像门结果另由主控核对。
 
 当前源码 BASE 固定 v2.0.13 / `61da533e0754fcdd6c69cc2ae598dc9e72a0ccfe`。
 此次升级不改变 typed V2、评估生命周期、来源传播、相关查询域或失败关闭契约。

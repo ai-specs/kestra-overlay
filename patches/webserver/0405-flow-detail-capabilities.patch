@@ -1351,24 +1351,6 @@ index 2f6aaff..e58a985 100644
      private static QueryDomain domain(Target target, boolean paginated) {
          return new QueryDomain(List.of(target.namespace()), List.of(), List.of(), true, paginated);
      }
-diff --git a/webserver/src/main/java/io/kestra/webserver/rbac/TypedNamespaceAccessControl.java b/webserver/src/main/java/io/kestra/webserver/rbac/TypedNamespaceAccessControl.java
-index 6f00f8f..250f663 100644
---- a/webserver/src/main/java/io/kestra/webserver/rbac/TypedNamespaceAccessControl.java
-+++ b/webserver/src/main/java/io/kestra/webserver/rbac/TypedNamespaceAccessControl.java
-@@ -123,6 +123,13 @@ public final class TypedNamespaceAccessControl implements NamespaceAccessControl
-         return namespaceProjection(scope);
-     }
-
-+    /** Mirrors existing namespace-only consumer limits; never removes restricted IDs. */
-+    static boolean supportsProjectedQueryIds(Resource resource, QueryDomain scope) {
-+        return resource == Resource.FLOW || resource == Resource.EXECUTION
-+            || scope.effectiveDomain().terms().stream().noneMatch(term ->
-+                term.idScope() == io.kestra.core.models.NamespaceDomain.IdScope.RESTRICTED_IDS);
-+    }
-+
-     @Override
-     public AccessScope namespaceScopeWithResourceDomains(QueryFilter.Resource resource) {
-         return namespaceScope(resource);
 diff --git a/webserver/src/test/java/io/kestra/webserver/rbac/FlowExecutionCapabilitiesHttpTest.java b/webserver/src/test/java/io/kestra/webserver/rbac/FlowExecutionCapabilitiesHttpTest.java
 index 44d34f9..9c4d08d 100644
 --- a/webserver/src/test/java/io/kestra/webserver/rbac/FlowExecutionCapabilitiesHttpTest.java

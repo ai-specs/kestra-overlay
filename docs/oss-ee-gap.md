@@ -516,6 +516,15 @@ lifecycle 的精确故障传播；真实失效仍拒绝，不新增业务授权�
 状态：已接收新 patch；host 4项具名定向测试通过，包含命令状态与包装层 subscription 取消。
 完整 local-ci 与镜像门已由主控核对；0413 正式提交 4ca66e90、CI45696257524。消费必须匹配成功 CI 和正式产物；根仓组合验收由部署仓记录。
 
+## R-EE-RBAC：namespace file 受限路径适配（REQ-0416）
+
+入口 B 已接收，本地验证中、未发布。消费 `kestra-plugin-amis-apps` 的 root06 模式 B 文件树
+403 由主控确认。现有 gate 不支持 NAMESPACE_FILE 受限 ID COMPLETE_QUERY，metadata
+SQL 未绑定 path，精确 READ 能力白名单也未支持。最小面仅补通用 gate、metadata path
+字段与精确读取；保留 namespace/path 关联、tenant、revision、旧拒绝及写入授权。
+业务模型和 READ/LIST 策略仍归扩展。提案、独立测试与组合门见 `r-ee-rbac.md` REQ-0416。
+上游提供等价受限文件路径查询与精确读取适配时移除。0414 的运行读取范围保持不变。
+
 ## R-FLOW-NAMESPACE-READ：Flow 运行的只读文件读取（REQ-0414）
 
 入口 B 消费方 `kestra-plugin-amis-apps`。正式组合的实际证据为模式 B 普通账号有入口及

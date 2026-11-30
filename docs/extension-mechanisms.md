@@ -839,6 +839,19 @@ host 独立测试验证 FAILED、正常 CREATED/RESTARTED/无状态、非法状�
 Create 命令和包装层互操作，不证明 AMIS 业务执行或生产组合通过。消费方必须先完成独立编译
 和真实组合验收。
 
+## REQ-0416：namespace file 受限路径适配（入口 B 已接收，本地验证中、未发布）
+
+消费 `kestra-plugin-amis-apps`。主控 root06 模式 B 文件树 403 的机制链为 READ/LIST
+求交产生受限路径域 → 0401 gate 拒绝 NAMESPACE_FILE COMPLETE_QUERY；仅解除该拒绝
+仍会遇到 metadata SQL 的空 ID 字段拒绝。通用 JDBC 当前只为 FLOW/EXECUTION 映射 id，
+文件 metadata 必须映射实际 path。精确 READ 与查询能力白名单必须一并适配。
+
+沿用现有类型化域和生命周期，在 SQL 层按每个 namespace/path term 编译，保留排除与
+求交，并与 tenant、当前/历史 revision 和既有业务条件求 AND。不得在分页后过滤，不得
+改 NamespaceDomainCondition 的空字段失败关闭规则，不得泛化为所有资源支持受限 ID。
+0410 不提供文件授权，0414 不提供列表；不复用其私有 Owner 域。路径业务、编辑器和
+策略组合不进入宿主。完整接收范围、安全与测试门见 `r-ee-rbac.md` REQ-0416。
+
 ## Flow 授权的只读 namespace file 读取（REQ-0414，入口 B 已接收，未发布）
 
 消费方为 `kestra-plugin-amis-apps`，机制必须可被其他 Flow 扩展复用。正式宿主 `4ca66e9`

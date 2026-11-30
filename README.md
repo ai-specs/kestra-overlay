@@ -969,11 +969,18 @@ scope；预览不创建 token 或授权码。所有权确认后，绑定与签�
 | JDBC 通用查询的 FLOW、EXECUTION | 每个 term 独立编译 namespace 与 `id` 条件，分页、total、聚合前过滤 |
 | FLOW、EXECUTION 精确资源 predicate | 按完整 `(namespace,id)` term 判断，不做笛卡尔积 |
 | JDBC tenant MCP_SERVER 列表 | 用独立 tenant 资源域限制 server ID，不解释 namespace |
-| NAMESPACE、LOG、TRIGGER、KV_METADATA、NAMESPACE_FILE_METADATA 的通用 JDBC 查询 | ALL_IDS 按 namespace term 过滤；RESTRICTED_IDS 未适配，明确拒绝 |
+| NAMESPACE_FILE_METADATA 的通用 JDBC 查询 | ALL_IDS 按 namespace term 过滤；RESTRICTED_IDS 按关联 namespace/path term 精确过滤，分页与 total 前执行；精确 READ 保留同一关联 |
+| NAMESPACE、LOG、TRIGGER、KV_METADATA 的通用 JDBC 查询 | ALL_IDS 按 namespace term 过滤；RESTRICTED_IDS 未适配，明确拒绝 |
 | namespace-only predicate、日志 AccessScope 与未适配后端 | 不丢弃 ID 后降级允许；RESTRICTED_IDS 明确拒绝 |
 
 MCP 工具业务仍须同时满足协议能力门和扩展应用的资源授权。以上支持表不意味着其他后端、
 全量业务页面或所有 ID 维度已经验收；新增适配必须重新提供真实查询和无泄露证据。
+
+REQ-0416 当前源码支持 namespace 域的 `NAMESPACE_FILE COMPLETE_QUERY`
+支持受限路径，`NAMESPACE_FILE_METADATA` JDBC 使用 `path` 精确过滤，并支持精确 READ。
+namespace/path term 保持关联，tenant、当前/历史 revision 和其他查询条件继续求 AND。
+本轮尚未发布。正式消费必须核对包含该契约的最终提交成功 CI 和精确镜像 digest，
+不得使用本地候选作为正式输入。其他未适配资源继续拒绝。
 
 
 协议 scope 的分类词汇表与 client 注册上界是两件事。宿主通过标准协议查询在同一连接

@@ -2,7 +2,7 @@
 # 消费扩展仓: ai-specs/kestra-plugin-rbac
 # 状态: core
 # 来源: v2.0.11上下文适配（保留上游行为）； 新写；维护者2026-11-18接收的宿主公开契约修复，不含插件业务模型
-# 触达上游文件: 4 个
+# 触达上游文件: 3 个
 # 移除条件: 上游提供等价未解析操作失败关闭机制
 diff --git a/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java b/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java
 index b40b32a..6ca33b0 100644
@@ -18,19 +18,6 @@ index b40b32a..6ca33b0 100644
      }
 
      private List<Operation> single(Resource resource, Action action, String tenant, String namespace, String id) {
-diff --git a/webserver/src/main/java/io/kestra/webserver/rbac/TypedAuthorizationGate.java b/webserver/src/main/java/io/kestra/webserver/rbac/TypedAuthorizationGate.java
-index 0fa1d3e..7970325 100644
---- a/webserver/src/main/java/io/kestra/webserver/rbac/TypedAuthorizationGate.java
-+++ b/webserver/src/main/java/io/kestra/webserver/rbac/TypedAuthorizationGate.java
-@@ -48,7 +48,7 @@ public final class TypedAuthorizationGate {
-                 io.kestra.core.repositories.AuthorizationEvaluationContext.capture(context), Mono.fromFuture(stage.toCompletableFuture(), true)))
-                 .map(decision -> {
-                     if (decision.contractVersion() != CONTRACT_VERSION) return Decision.deny("Unsupported policy version");
--                    if (!decision.allowed()) return Decision.deny(decision.reason());
-+                    if (!decision.allowed() || operation.resource() == Resource.SYSTEM) return Decision.deny(decision.reason());
-                     QueryDomain effective = operation.queryDomain().intersect(decision.scope());
-                     if (operation.namespace() == null && effective.structuredDomain() != null
-                         && (operation.coverage() == Coverage.SINGLE || operation.resource() == Resource.AI || operation.resource() == Resource.METADATA || operation.resource() == Resource.MCP_SERVER)
 diff --git a/webserver/src/test/java/io/kestra/webserver/rbac/OssRestOperationAdapterTest.java b/webserver/src/test/java/io/kestra/webserver/rbac/OssRestOperationAdapterTest.java
 index 85ebe09..6832119 100644
 --- a/webserver/src/test/java/io/kestra/webserver/rbac/OssRestOperationAdapterTest.java
