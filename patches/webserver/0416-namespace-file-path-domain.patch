@@ -11,7 +11,7 @@ index 8cbe8eb..49be87a 100644
 @@ -882,6 +882,15 @@ allowed =
          throw new UnsupportedOperationException("formatDateField() not implemented");
      }
- 
+
 +    protected Condition aclCondition(Resource resource, String namespaceColumn) {
 +        var structured = namespaceAccessControl().structuredDomain(resource);
 +        if (structured != null && resource == Resource.NAMESPACE_FILE_METADATA) {
@@ -68,7 +68,7 @@ index ce985be..7312ca6 100644
 @@ -128,6 +128,14 @@ public final class TypedNamespaceAccessControl implements NamespaceAccessControl
          return namespaceProjection(scope);
      }
- 
+
 +    /** Mirrors existing namespace-only consumer limits; never removes restricted IDs. */
 +    static boolean supportsProjectedQueryIds(Resource resource, QueryDomain scope) {
 +        if (resource == Resource.NAMESPACE_FILE) return true;
@@ -82,13 +82,13 @@ index ce985be..7312ca6 100644
          return namespaceScope(resource);
 @@ -149,7 +157,8 @@ public final class TypedNamespaceAccessControl implements NamespaceAccessControl
      }
- 
+
      private boolean idReadSupported(QueryFilter.Resource resource) {
 -        return resource == QueryFilter.Resource.FLOW || resource == QueryFilter.Resource.EXECUTION;
 +        return resource == QueryFilter.Resource.FLOW || resource == QueryFilter.Resource.EXECUTION
 +            || resource == QueryFilter.Resource.NAMESPACE_FILE_METADATA;
      }
- 
+
      @Override
 diff --git a/webserver/src/test/java/io/kestra/webserver/rbac/NamespaceFileDomainTest.java b/webserver/src/test/java/io/kestra/webserver/rbac/NamespaceFileDomainTest.java
 new file mode 100644
