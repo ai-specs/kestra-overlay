@@ -1,5 +1,26 @@
 # README 历史发布与契约记录
 
+## v2.0.13 升级初始阶段（历史）
+
+以下为 63 补丁阶段的原 README 记录，保留 UI160 与 Playground 的验证边界。
+当前 70 补丁宿主与正式发布状态见[正式宿主证据](host-release-status.md)。
+
+## 上游 v2.0.13 升级与发布入口
+
+当前源码 BASE 为 v2.0.13 / `61da533e0754fcdd6c69cc2ae598dc9e72a0ccfe`。
+源码升级不等于正式发布。只有对应最终提交的全部必需 CI、镜像推广及报告审计成功后，
+该提交的镜像才可作为独立扩展的正式编译输入。正式镜像 digest 从该次成功 workflow 的
+发布产物取得，由消费仓固定；本机候选 tag 不可替代正式产物。
+
+本次保留全部 63 个需求补丁。认证入口保留上游 tenant guard，扩展菜单与路由保留上游
+AI 开关，AI 工具派发同时执行既有授权与上游新增结果预算检查。宿主 UI 精确单元门为
+160 项：原 154 项及 Playground readyToStart/reuse 新增 6 项，不减少原断言。
+工具结果预算的新增拒绝回归进入后端精确门。Playground 的生产交互仍须在正式模式
+A/B 中实际验证，不以源码包含或单元通过宣布缺陷修复。
+
+部署顺序保持正式宿主→独立插件→部署组合；固定基础镜像仍由 `patches/IMAGE_BASE`
+单独约束。升级工具与交付前文档检查见 [上游升级规则](upstream-upgrade-agent.md)。
+
 以下内容从 README 迁入，仅记录当时的版本、候选和测试状态。当前宿主入口见
 [README](../README.md)，正式使用仍须核对所选提交的成功 CI 与发布产物。
 
@@ -130,3 +151,32 @@ beforeNavigate只有明确true允许离开，异常/abort失败关闭；安全�
 `sha256:bebf7a7c06a6205c151ffd35882c54965918357f4e1c71bc0cd2879c3177a22e`。
 该正式44补丁版本不包含后续UI SDK兼容扩容；后续SDK须选择另行通过发布门的对应镜像。
 本地通过或源码中的公开类型不是插件正式编译输入，不代表插件或部署组合已交付。
+
+## README 二次整理迁入的历史候选
+
+以下原文保留当时状态；当前已实现和发布情况见[正式宿主证据](host-release-status.md)。
+
+桌面advanced视口边界增量（2026-10-30，候选未发布）：下方足够时保持+6，否则上翻或clamp，保留原生overflow并限制正高度。原949/48保留，新增桌面4主题×3场景12项，总几何60；最终CI、推广及实际产物核验前不得消费此增量。
+
+
+原生 popup reference 修复候选（2026-11-01，未发布）：0384 的 V1 API 与 13 文件
+范围不变；同根精确 ARIA/reference 归属由宿主适配，消费方不设置内部 popup ID 或
+修改组件 DOM。原 SDK949/几何60保留，四主题1280各新增
+`stable-native-popup-reference-toggle-after-scroll`，总几何64。
+0330 仅修正两条 REST 测试的完整响应消费，全部原断言和取消门保留，生产实现不变。
+修正后的完整 local-ci 后端为410通过/0失败/2受控镜像入口跳过（总412），UI105通过。
+当前新候选 `kestra-overlay:popup-reference-final-20261101` 使用 executable SHA-256
+`64c978d7e490ed7378b125a268bff56d19417295ceb53c0379ed0486ed2ff3c5`，
+重新执行自身镜像门与SDK949/几何64；具体结果和历史失败入口见 R-EE-RBAC 的候选记录。
+本地候选不能替代对应提交 CI、正式发布或消费项目验收。
+
+
+### REQ-0415：会话依赖503的原生ProblemDetail回归（未发布）
+
+RBAC/HTTP扩展消费组合发现0410 lifecycle依赖故障503缺instance/traceId。0410原来源实施最小修复，0415仅追加HTTP回归，复用已有ProblemFactory，恢复固定安全detail、instance、traceId与关联日志，保留
+no-store及原401/403语义，不新建错误模型。非PG HTTP六项精确门及完整local-ci02已通过；
+webserver699通过、2既有镜像假设跳过（不计通过），其余Java35、UI160及偏好Chromium31通过。
+原classpath、OIDC35、MCP四份XML（各1项零跳过）、form/env完整镜像门已通过，
+其中dependency503各7项；同一冻结输入的SDK949与原生筛选几何64通过。
+正式CI尚未运行；此状态不是正式镜像交付或插件组合通过。
+契约、失败证据与职责见`extension-mechanisms.md` REQ-0415及差异表对应项。
