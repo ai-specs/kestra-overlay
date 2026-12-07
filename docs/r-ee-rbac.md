@@ -1497,6 +1497,8 @@ authorize 和 close 均返回 CompletionStage。配置 `kestra.rbac.evaluation.e
 
 manifest 每个 descriptor 单独评估 EXTENSION.READ；扩展 provider 决定其可见性，页面可读不授 API 写权，Controller 仍细分 IDENTITY/LOCAL_POLICY。普通业务无管理意图不暴露页面或资源。旧模式保留失败关闭；新增资源枚举不能放宽旧 provider。应用项目模式的 V2 trusted identity 必须贯通该门。
 
+REQ-0417（2026-12-07 接收，已实施、未发布）替换了上述宿主侧门：授权扩展只对自己的管理页面给出 `EXTENSION` 允许，其他已注册 UI 扩展的菜单因此不可见。新契约下宿主不再构造 `EXTENSION` 操作，描述清单、声明资源和业务接口按认证开放，权限由每个扩展在自己的接口内应用。`Resource.EXTENSION` 枚举值保留。契约、探针和组合验收条件见 `extension-mechanisms.md` REQ-0417。
+
 最新组合证据：根仓 `1cef9d2`、CI `39026951944` 使用正式 overlay digest `1b044df…`。日志先显示 `RBAC COMPOSE ENABLED ALL GREEN`；随后 missing-jar 阶段 `scripts/blackbox-rbac.mjs:287` 失败：REST reader/writer 缺 jar 均 403，writer MCP initialize 200 后 `tools/list` 返回 500。该失败与旧 digest `144de64` 的 reader per-resource 过滤断言失败不同；不能归因正常 provider 列表仍 500，也不得删除断言或只重跑。修复必须保留 fail-closed，将缺组件/授权拒绝转换为稳定 MCP 响应并核对无副作用，同时回归启用正常模式的动态 tools/list 与 tools/call。
 
 ### 管理域范围修正（主控冻结）

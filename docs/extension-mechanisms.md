@@ -902,3 +902,166 @@ REQ-0414 实施记录（2026-11-26）：新增公开 `FlowNamespaceFileReaderV1`
 正常/错误/取消/late-open 关闭及 ThreadLocal 恢复。精确 XML checker 与负例回归接入既有
 scoped webserver 同一次 test 调用，保留完整矩阵。消费必须匹配成功 CI 与正式 artifact；
 该定向记录不代替完整构建、镜像门或根仓组合验收。
+
+
+## REQ-0417：扩展菜单与扩展接口统一按认证开放（入口 B 已接收，已实施，本地验证中、未发布）
+
+### 裁决
+
+2026-12-07 维护者裁决：overlay 不为扩展菜单新增权限概念。扩展菜单和扩展接口对所有已注册
+扩展统一开放，宿主只要求登录的合法身份，不检查权限。每个扩展在自己的接口内应用权限，
+按调用主体取得不同范围和筛选的数据。授权扩展不得独占扩展菜单能力。
+
+### 消费项目与失败行为
+
+消费项目为 `kestra-plugin-amis-apps`。它注册一个 UI 扩展描述（id `amis-apps`），在宿主
+“扩展”菜单中列出 Flow 承载的页面。失败行为：模式 B（启用类型化授权评估）下，任何账号都
+看不到这个菜单项，也打不开它的页面，首装管理员同样失败。模式 A 下同一描述正常出现。
+
+### 可复现证据（2026-12-07）
+
+独立一次性 Compose 项目，不涉及用户部署：正式镜像 digest
+`4a5096f0c22506c0ad58be3a87ab47f86af67ffc18424f5d02fbb00ee16e391c`，挂载约定文件
+`kestra-rbac-authorizer.jar`（已发布 `f47fac8`）和注册了 `amis-apps` 描述的
+`kestra-amis-apps.jar`；`kestra.rbac.enabled`、`typed.enabled`、`evaluation.enabled`、
+`application-groups.enabled` 均为 true；由环境变量创建首装管理员。用该管理员的生产登录
+会话发出请求，结果如下。
+
+| 请求（已登录的首装管理员） | 结果 |
+|---|---|
+| `GET /ui-extensions/main/manifest` | 200，`extensions` 只含 `rbac`，没有 `amis-apps` |
+| `GET /api/v1/main/extensions/amis-apps/capabilities` | 403 ProblemDetail |
+| `GET /api/v1/main/extensions/amis-apps/pages` | 403 ProblemDetail |
+| `GET /ui-extensions/main/amis-apps/entry.js` | 403 |
+| `GET /api/v1/main/extensions/rbac/capabilities` | 200，同一形态的路径对授权扩展自身可用 |
+| 浏览器打开 `/ui/main/extensions/amis-apps` | 跳转到 `/ui/access-denied` |
+
+匿名请求 manifest 和 capabilities 得到 401。证据原件是部署仓本地的
+`.work/amis-menu-coupling-20261207/evidence.json`，不入库；上表已包含判定所需的全部结果。
+
+### 现有机制为何不足
+
+- REQ-0340/0362 把 UI 扩展定义为管理页面。描述清单逐个描述向授权评估方请求
+  `EXTENSION / READ / <id>`（0340 的 `UiExtensionController`、0368 的 `ExtensionDiscovery`）。
+- 已注册扩展的声明资源和业务接口同样按 `EXTENSION / READ`、`EXTENSION / UPDATE` 评估
+  （0260 的 `OssRestOperationAdapter.extension`）。
+- `EXTENSION` 资源的策略由授权扩展决定，它只对自己的管理页面给出允许。其他扩展的菜单
+  可见性因此被授权扩展独占。
+- 现有扩展点已经支持另一种分工：描述可以声明 `capabilityPath`，由扩展自己回答是否出现在
+  菜单；业务代码通过宿主公开的授权评估取得调用主体的权限。授权扩展的管理接口也已经在
+  每个端点内自行检查权限。
+
+### 最小公开契约
+
+1. 描述清单 `GET /ui-extensions/main/manifest` 对每个已认证身份返回全部已注册描述。宿主不再
+   逐描述请求 `EXTENSION / READ`。统一 RBAC 启用时，没有已认证身份的请求得到 401。
+2. 已注册扩展的声明资源 `GET`、`HEAD /ui-extensions/{tenant}/{id}/{file}` 和业务接口
+   `/api/v1/{tenant}/extensions/{id}/...`：宿主要求认证，非安全方法保留 CSRF 校验，
+   不再构造 `EXTENSION / READ`、`EXTENSION / UPDATE` 类型化操作。放行发生在授权评估边界内，
+   扩展接口取得与其他宿主路由相同的调用来源上下文。
+3. `capabilityPath` 保持可选，语义不变。菜单和页面继续按它的响应决定是否显示该扩展。
+4. 未注册的扩展 id、非 main tenant，以及含 `%`、`//`、`\`、`.`、`..` 片段的歧义路径继续拒绝。
+   其他宿主路由的类型化评估不变，包括 `EXTENSION_ROUTE / EXECUTE`。
+5. `TypedAuthorization.Resource.EXTENSION` 枚举值保留，以兼容现有授权扩展；宿主不再构造该操作。
+
+不新增描述字段、配置项或权限资源。宿主改动不包含扩展的业务页面、数据查询或授权策略。
+
+### 实施位置（patch 0417）
+
+`patches/webserver/0417-extension-authenticated-open.patch` 触达 7 个上游文件。
+
+- `UiExtensionController`：清单不再逐描述授权，统一 RBAC 启用时必须有已认证身份。
+- `OssRestOperationAdapter`：新增 `extensionOwned(Request)`，判断请求是否属于某个已注册扩展
+  的声明资源或业务接口。`resolve` 不再把扩展路由映射为 `EXTENSION` 操作。
+- `TypedRestRbacFilter`：没有类型化操作时，只有已注册扩展的自有入口放行，其余仍拒绝。
+- 4 个测试类，见“宿主独立探针”。
+
+按来源归属同步的三个既有 patch，除下列说明外没有其他变化：
+
+- 0340：适配器的 `UiExtensionController` 分支改为直接返回空操作，不再调用 0417 移除的方法。
+- 0399：只同步上述分支的上下文行。
+- 0401：不再修订 `UiExtensionController` 的常量行，触达文件数由 18 改为 17。该行随 0417 移除。
+
+UI 源码没有改动。`ui/src/extensions/access.ts` 继续按 `capabilityPath` 决定菜单是否显示，
+UI 单元测试矩阵不变。
+
+### 双方职责
+
+- 宿主：认证、CSRF、描述与资源的注册校验、按 `capabilityPath` 决定菜单显示。
+- 每个扩展：在自己的接口内应用权限。读取按调用主体的真实权限过滤，写入先复查权限。
+  使用宿主已公开的授权评估扩展点，不另建身份或权限模型。
+- 授权扩展：管理页面通过自己的 `capabilityPath` 决定是否显示，管理接口靠自己的逐端点
+  权限检查。本契约不要求它修改。
+
+### 兼容与升级影响
+
+- 未声明 `capabilityPath` 的描述对每个登录用户可见。现有描述如果需要按权限隐藏，必须声明
+  `capabilityPath` 并在响应里给出 `allowed`。授权扩展的描述已经这样做了。
+- 扩展接口的外层类型化门移除后，各接口的权限只由扩展自己的检查决定。授权扩展的现有
+  接口都带有逐端点检查；部署仓必须在组合验收里重新验证拒绝和零副作用。
+- 拒绝响应的正文形态可能从宿主 ProblemDetail 变为扩展自己的错误响应，状态码不变。
+- 宿主不再为扩展接口保存类型化评估计划。流式和延迟响应的宿主侧复查
+  （`SseAuthorization`、`FiniteBodyAuthorization`）因此不覆盖扩展接口，扩展必须在建立响应时
+  完成自己的权限复查。
+- 模式 A 行为不变：宿主沿用现有认证边界，插件接口继续自行保持关闭。
+
+### 拒绝与异常处理
+
+- 匿名请求：401，与现有行为一致。
+- 未注册的扩展 id、非 main tenant、歧义路径：拒绝。未声明的资源返回 404，不回退 SPA HTML。
+- 授权评估方故障：描述清单、声明资源和扩展接口不询问评估方，因此不受影响。其他宿主路由
+  仍按现有规则失败关闭（403 或 503）。
+- `capabilityPath` 响应不是 `allowed: true`：菜单不显示该描述，页面按现有逻辑拒绝。
+- 扩展接口没有做权限检查属于扩展缺陷，由部署仓组合验收发现。
+
+### 宿主独立探针（不读取真实插件）
+
+| 测试类 | 项数 | 核对内容 |
+|---|---|---|
+| `UiExtensionControllerTest` | 4 | 任意身份取得全部描述；统一 RBAC 启用时缺身份为 401；非 main tenant 与缺失资源为 404；关闭 RBAC 时可见性不变 |
+| `UiExtensionHttpTest` | 2 | 无授权身份取得描述、静态资源与业务接口；评估方从未被请求 `EXTENSION` 操作；匿名 401；未注册 id 的资源和接口 403；携带会话 Cookie 的写请求没有 CSRF 令牌时 403；业务接口内可取得调用来源上下文 |
+| `UiExtensionEntryHttpTest` | 4 | 没有业务配置权限的身份看到全部描述和资源；评估方故障不影响扩展入口，但业务接口仍 403；匿名 401、其他 tenant 400、未注册 403、缺失资源 404；评估方全部允许时未注册 id 仍 403 |
+| `ExtensionResourceAdapterTest` | 3 | 已注册扩展的资源与接口被识别为扩展自有且不解析出类型化操作；未注册 id、前缀相近 id、歧义路径、其他 tenant、不唯一的注册表均不被识别；放行发生在评估边界内、不询问评估方，未注册 id 为 403 |
+
+`ExtensionDiscoveryRouteTest`（1 项）、`OssRestOperationAdapterTest`（4 项）、
+`AuthorizationEvaluationRestTest`（2 项）、`HttpExtensionRouteHttpTest`（6 项）等既有矩阵不变。
+精确项数由 `scripts/check-typed-authorization-tests.py` 和
+`scripts/check-application-project-tests.py` 固定。
+
+### 本地验证记录（2026-12-07，未提交、未发布）
+
+- 宿主自有红例：只保留新的 HTTP 探针并撤回主代码改动时，6 项里 5 项失败，失败项对应旧实现
+  下菜单不列出、静态资源和业务接口 403。通过的 1 项是“未注册扩展仍拒绝”，属于保留的负例。
+- 新实现：定向 12 个测试类共 50 项通过，零失败、零跳过。
+- `check-patches.sh` 15 项通过，无跨 patch 改动行冲突。干净 BASE 树按序应用 71/71 成功，
+  应用结果与开发树逐字节一致（Git 树 `bacb1ba80056268f3c44af670676c4b63a973e87`）。
+- 完整 `local-ci.sh` 全绿：145 项 PASS、0 FAIL。webserver 定向矩阵含更新后的
+  `ExtensionResourceAdapterTest` 3 项、`UiExtensionHttpTest` 2 项；UI 单元测试 160 项通过。
+- 一次性冒烟核对（不替代部署仓组合验收）：用 local-ci 产出的可执行文件构建本地候选镜像，配合
+  改动前证据所用的同一对 RBAC、AMIS jar，以模式 B 启动独立 Compose 项目。首装管理员登录后，
+  描述清单同时含 `rbac` 和 `amis-apps`；AMIS 的能力接口、列表接口和入口脚本均为 200；
+  浏览器停在 `/ui/main/extensions/amis-apps`，标题 “AMIS Apps”，侧边栏 Extensions 组下出现
+  “AMIS Apps”。匿名请求为 401，未注册 id 为 403，未声明资源为 404。该环境已删除。
+  只核对了管理员一个身份，零授权和部分授权账号留给部署仓组合验收。
+
+### 观察到的既有行为（不由 0417 改变）
+
+宿主自有 HTTP 探针里，带请求体的测试接口在 `Content-Type: application/json` 或不带内容类型时
+到达控制器；`text/plain`、`text/csv`、`application/octet-stream` 时没有到达控制器并返回 403。
+原因未单独核实，按未验证事项处理。扩展的业务接口按 JSON 设计时不受影响。
+
+### 部署仓组合验收条件
+
+模式 B 使用三个测试账号：对部分命名空间有 FLOW READ 的账号、没有任何业务授权的账号、
+管理员。
+
+- 三个账号登录后都能在“扩展”菜单看到业务扩展。
+- 业务扩展的列表只出现该账号可读命名空间中的 Flow 页面；总数和分页使用同一授权范围。
+- 没有业务授权的账号看到空列表或引导，不出现其他命名空间的标识。
+- 打开业务扩展的页面仍由既有两道门（入口能力和具体 Flow 权限）决定允许或拒绝。
+- 授权扩展的管理页面对非管理账号仍不显示；它的管理接口对非管理账号的读取和写入仍被
+  拒绝，存储没有副作用。
+
+模式 A 回归：菜单和页面行为不变。
+
+状态：已接收、已实施，本地验证中，未发布。正式使用必须选择包含 0417 且 CI 成功的正式镜像。

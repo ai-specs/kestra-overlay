@@ -6,6 +6,7 @@
 # 移除条件: 上游OSS提供等价独立管理页面注册与隔离生命周期及偏好公开契约。
 # 演进：REQ-0368 通用入口激活按原需求归属；未引入业务逻辑。
 # 来源增量提交：499eeb76379b728922dd9bccaeb7952a7fa45cb0
+# 演进：REQ-0417 已注册扩展资源与业务API改由类型化过滤器按认证放行，适配器分支不再解析EXTENSION操作，按来源归属；未引入业务逻辑。
 diff --git a/ui/src/components/extensions/ExtensionPage.vue b/ui/src/components/extensions/ExtensionPage.vue
 new file mode 100644
 index 0000000..724cc46
@@ -758,19 +759,15 @@ index 0000000..4801eaa
 +    public record Manifest(int contractVersion, List<UiExtensionDescriptorV1> extensions) { }
 +}
 diff --git a/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java b/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java
-index e9640a5..61231c6 100644
+index e9640a5..7b48f10 100644
 --- a/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java
 +++ b/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java
-@@ -79,6 +79,12 @@ public final class OssRestOperationAdapter {
+@@ -79,6 +79,8 @@ public final class OssRestOperationAdapter {
          String handler = route.handler();
          try {
              return switch (route.controller()) {
 +                case "io.kestra.webserver.controllers.api.UiExtensionController" -> handler.equals("manifest") ? List.of() : handler.equals("sdk")
-+                    ? metadata(tenant) :
-+extension
-+(
-+request,
-+tenant);
++                    ? metadata(tenant) : List.of();
                  case "io.kestra.webserver.controllers.api.FlowController" -> flow(request, tenant, namespace, id);
                  case "io.kestra.webserver.controllers.api.ExecutionController" -> execution(request, tenant, namespace, id);
                  case "io.kestra.webserver.controllers.api.OutputController" -> switch (handler) {

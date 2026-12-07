@@ -114,7 +114,7 @@ REQUIRED = {
     "io.kestra.webserver.oidc.OidcApplicationGroupTokenIssuanceTest": 5,
     "io.kestra.webserver.oidc.OidcApplicationGroupIntegrationTest": 9,
     "io.kestra.webserver.rbac.AuthorizationEvaluationApplicationGroupTest": 2,
-    "io.kestra.webserver.rbac.ExtensionResourceAdapterTest": 2,
+    "io.kestra.webserver.rbac.ExtensionResourceAdapterTest": 3,
     "io.kestra.webserver.rbac.TypedResourceDomainBoundaryTest": 3,
     "io.kestra.webserver.rbac.QueryDomainFailClosedTest": 4,
 }

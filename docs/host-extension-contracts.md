@@ -161,11 +161,20 @@ Java 入口为 `io.kestra.webserver.ui.UiExtensionProviderV1`，返回 V1 descri
 语言标题及可选capability API。重复ID、路径歧义、错误版本、缺文件或hash不符拒绝注册。
 资源限制为单文件16MiB、单扩展64MiB、注册总128MiB。classpath共享，不宣称来源沙箱。
 
-描述发现为 `/ui-extensions/{tenant}/manifest`，需宿主认证；有普通metadata权限的用户
-获得200空列表，显式SYSTEM管理允许时显示管理描述。资源在同一路径的`/{id}/{file}`
-下提供，继续经宿主授权；未声明资源返回404，不回退SPA HTML。扩展业务API带实际
-tenant时按宿主SYSTEM管理门处理，插件仍须检查自身管理权限；不能靠资源可读或菜单
-可见授权保存。关闭统一RBAC时沿用宿主现有认证边界，插件管理接口必须自行保持关闭。
+已核对正式宿主的描述发现为 `/ui-extensions/{tenant}/manifest`，需宿主认证；统一RBAC
+启用时逐描述请求`EXTENSION / READ`，没有该权限的用户获得200空列表。资源在同一路径的
+`/{id}/{file}`下提供，同样经`EXTENSION / READ`；未声明资源返回404，不回退SPA HTML。
+扩展业务API带实际tenant时按`EXTENSION / READ`或`EXTENSION / UPDATE`处理。插件必须
+检查自身管理权限；不能靠资源可读或菜单可见授权保存。关闭统一RBAC时沿用宿主现有认证
+边界，插件管理接口必须自行保持关闭。
+
+REQ-0417 已接收并实施，尚未发布，不包含在已核对正式宿主中。正式使用必须选择包含
+`patches/webserver/0417-extension-authenticated-open.patch` 且CI成功的正式镜像。该镜像起：
+描述清单对每个已认证身份返回全部已注册描述；已注册扩展的声明资源和
+`/api/v1/{tenant}/extensions/{id}/...`业务接口只要求认证并保留CSRF，宿主不再构造
+`EXTENSION`操作；权限由每个扩展在自己的接口内应用，菜单显示继续由`capabilityPath`
+决定。未注册id、其他tenant和歧义路径继续拒绝。契约、探针和组合验收条件见
+`extension-mechanisms.md` REQ-0417。
 
 宿主提供 `/ui/{tenant}/extensions/{id}/...` 根路由与独立 Extensions（扩展）菜单组，
 与 Resources 下的 Plugins 插件目录入口区分。ESM导出contractVersion=1和

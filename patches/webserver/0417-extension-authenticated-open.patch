@@ -1,0 +1,647 @@
+# 需求: REQ-0417 已注册UI扩展的菜单发现、声明资源与业务API统一按认证开放，宿主不再构造EXTENSION操作
+# 消费扩展仓: ai-specs/kestra-plugin-amis-apps
+# 状态: core
+# 来源: 固定BASE顺序重放的逐需求开发树增量git diff；新写宿主自有探针，不读取业务扩展源码作为构建输入
+# 触达上游文件: 7 个
+# 移除条件: 上游提供等价的已注册UI扩展按认证开放的菜单发现、声明资源与业务API入口
+diff --git a/webserver/src/main/java/io/kestra/webserver/controllers/api/UiExtensionController.java b/webserver/src/main/java/io/kestra/webserver/controllers/api/UiExtensionController.java
+index 4801eaa..26f0cdf 100644
+--- a/webserver/src/main/java/io/kestra/webserver/controllers/api/UiExtensionController.java
++++ b/webserver/src/main/java/io/kestra/webserver/controllers/api/UiExtensionController.java
+@@ -3,19 +3,15 @@ package io.kestra.webserver.controllers.api;
+ import io.kestra.webserver.ui.UiExtensionDescriptorV1;
+ import io.kestra.webserver.ui.UiExtensionRegistry;
+ import io.kestra.webserver.rbac.RbacConfiguration;
+-import io.kestra.webserver.rbac.RbacAuthorizer;
+-import io.kestra.webserver.rbac.TypedAuthorization;
+-import io.kestra.webserver.rbac.TypedAuthorizationGate;
+ import io.micronaut.http.HttpRequest;
+-import io.micronaut.security.authentication.Authentication;
+-import io.micronaut.security.filters.SecurityFilter;
+-import reactor.core.publisher.Mono;
+ import io.micronaut.http.HttpResponse;
+ import io.micronaut.http.MediaType;
+ import io.micronaut.http.annotation.Controller;
+ import io.micronaut.http.annotation.Get;
+ import io.micronaut.scheduling.TaskExecutors;
+ import io.micronaut.scheduling.annotation.ExecuteOn;
++import io.micronaut.security.authentication.Authentication;
++import io.micronaut.security.filters.SecurityFilter;
+ import io.swagger.v3.oas.annotations.Operation;
+ import java.util.List;
+
+@@ -24,51 +20,23 @@ import java.util.List;
+ public final class UiExtensionController {
+     private final UiExtensionRegistry registry;
+     private final RbacConfiguration configuration;
+-    private final TypedAuthorizationGate gate;
+
+-    public UiExtensionController(UiExtensionRegistry registry, RbacConfiguration configuration, TypedAuthorizationGate gate) {
++    public UiExtensionController(UiExtensionRegistry registry, RbacConfiguration configuration) {
+         this.registry = registry;
+         this.configuration = configuration;
+-        this.gate = gate;
+     }
+
+     @Get("/manifest")
+-    @Operation(summary = "List registered independent management pages")
+-    public Mono<HttpResponse<Manifest>> manifest(String tenant, HttpRequest<?> request) {
+-        if (!"main".equals(tenant)) return Mono.just(HttpResponse.notFound());
+-        return
+-reactor.core.publisher.Flux.fromIterable(registry.descriptors())
+-            .filterWhen(descriptor ->
+- managementAllowed(tenant,
+-descriptor.id(),
+- request
+-))
+-            .collectList(
+-).map(
+-visible
+- -> HttpResponse.ok(new Manifest(1,
+-visible
+-))
+-            .header("Cache-Control", "no-store"));
+-    }
+-
+-    private Mono<Boolean> managementAllowed(String tenant
+-, String extensionId
+-, HttpRequest<?> request) {
+-        if (!configuration.enabled()) return Mono.just(true);
++    @Operation(summary = "List registered UI extensions for the authenticated identity")
++    public HttpResponse<Manifest> manifest(String tenant, HttpRequest<?> request) {
++        if (!"main".equals(tenant)) return HttpResponse.notFound();
++        // The host asks no permission for the extension menu; each extension applies its own permissions
++        // to its pages and business API.
+         Authentication authentication = request.getAttribute(SecurityFilter.AUTHENTICATION, Authentication.class).orElse(null);
+-        if (authentication == null) return Mono.just(false);
+-        var principal = new RbacAuthorizer.Principal(authentication.getName(), List.copyOf(authentication.getRoles()), null, null, List.of());
+-        var operation = new TypedAuthorization.Operation(1, TypedAuthorization.Source.REST, TypedAuthorization.Resource.
+-EXTENSION
+-,
+-            TypedAuthorization.Action.
+-READ
+-, tenant, null,
+-extensionId
+-, TypedAuthorization.QueryDomain.unrestricted(),
+-            TypedAuthorization.Coverage.SINGLE, TypedAuthorization.Aggregate.NONE, TypedAuthorization.SideEffect.READ_ONLY);
+-        return gate.authorize(principal, operation).map(TypedAuthorization.Decision::allowed).onErrorReturn(false);
++        if (configuration.enabled() && (authentication == null || authentication.getName() == null || authentication.getName().isBlank())) {
++            return HttpResponse.unauthorized();
++        }
++        return HttpResponse.ok(new Manifest(1, registry.descriptors())).header("Cache-Control", "no-store");
+     }
+
+     @Get("/{id}/{path:.*}")
+diff --git a/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java b/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java
+index 9bf4b3c..d2da881 100644
+--- a/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java
++++ b/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java
+@@ -66,10 +66,8 @@ public final class OssRestOperationAdapter {
+
+     public List<Operation> resolve(Request request) {
+         if (request == null || request.route() == null) return List.of();
++        if (ambiguousPath(request.route().path())) return List.of();
+         var route = request.route();
+-        if (route.path() == null || route.path().contains("%") || route.path().contains("//")
+-            || route.path().contains("\\") || List.of(route.path().split("/")).stream().anyMatch(segment -> segment.equals(".") || segment.equals("..")))
+-            return List.of();
+         if ("io.kestra.webserver.controllers.api.AiController".equals(route.controller())) {
+             if (!"getProviders".equals(route.handler()) || !"GET".equals(route.method())
+                 || !"/api/v1/main/ai/providers".equals(route.path())
+@@ -138,10 +136,7 @@ public final class OssRestOperationAdapter {
+                     case "deleteMcp" -> single(Resource.MCP_SERVER, Action.DELETE, tenant, null, id);
+                     default -> administrative(tenant);
+                 };
+-                default ->
+-request.route().path().startsWith("/api/v1/" + tenant + "/extensions/")
+-                    ? extension(request, tenant) :
+- administrative(tenant);
++                default -> administrative(tenant);
+             };
+         } catch (Exception invalid) {
+             return List.of();
+@@ -253,34 +248,25 @@ request.route().path().startsWith("/api/v1/" + tenant + "/extensions/")
+         return single(Resource.METADATA, Action.READ, tenant, null, null);
+     }
+
+-    private List<Operation>
+-extension(Request request, String tenant) {
+-        String extensionId;
+-        String prefix = "/api/v1/" + tenant + "/extensions/";
+-        if (request.route().controller().equals("io.kestra.webserver.controllers.api.UiExtensionController")) {
+-            extensionId = request.variable("id");
+-        } else {
+-            if (!request.route().path().startsWith(prefix)) return List.of();
+-            extensionId = request.route().path().substring(prefix.length()).split("/", -1)[0];
++    /** A registered extension's own declared resources and business API; the host requires an identity there and the extension applies its permissions. */
++    public boolean extensionOwned(Request request) {
++        if (request == null || request.route() == null || ambiguousPath(request.route().path())
++            || !"main".equals(request.variable("tenant")) || extensionRegistries == null || !extensionRegistries.isUnique()) return false;
++        var route = request.route();
++        var descriptors = extensionRegistries.get().descriptors();
++        if ("io.kestra.webserver.controllers.api.UiExtensionController".equals(route.controller())) {
++            return "asset".equals(route.handler()) && Set.of("GET", "HEAD").contains(route.method())
++                && descriptors.stream().anyMatch(descriptor -> descriptor.id().equals(request.variable("id")));
+         }
+-        if (extensionId == null || extensionRegistries == null || !extensionRegistries.isUnique()) return List.of();
+-        String requestedId = extensionId;
+-        if (extensionRegistries.get().descriptors().stream().noneMatch(value -> value.id().equals(requestedId))) return List.of();
+-        boolean read = Set.of("GET", "HEAD").contains(request.route().method());
+-        Action action = read ? Action.READ : Action.UPDATE;
+-        return List.of(
+-                new Operation(
+-                        CONTRACT_VERSION,
+-                        Source.REST,
+-                        Resource.EXTENSION,
+-                        action,
+-                        tenant,
+-                        null,
+-                        extensionId,
+-                        QueryDomain.unrestricted(),
+-                        Coverage.SINGLE,
+-                        Aggregate.NONE,
+-                        read ? SideEffect.READ_ONLY : SideEffect.STORAGE_WRITE));
++        String prefix = "/api/v1/main/extensions/";
++        if (!route.path().startsWith(prefix)) return false;
++        return descriptors.stream().anyMatch(descriptor -> route.path().equals(prefix + descriptor.id())
++            || route.path().startsWith(prefix + descriptor.id() + "/"));
++    }
++
++    private static boolean ambiguousPath(String path) {
++        return path == null || path.contains("%") || path.contains("//") || path.contains("\\")
++            || List.of(path.split("/")).stream().anyMatch(segment -> segment.equals(".") || segment.equals(".."));
+     }
+
+     private List<Operation>
+diff --git a/webserver/src/main/java/io/kestra/webserver/rbac/TypedRestRbacFilter.java b/webserver/src/main/java/io/kestra/webserver/rbac/TypedRestRbacFilter.java
+index 6029506..31ee59a 100644
+--- a/webserver/src/main/java/io/kestra/webserver/rbac/TypedRestRbacFilter.java
++++ b/webserver/src/main/java/io/kestra/webserver/rbac/TypedRestRbacFilter.java
+@@ -79,7 +79,8 @@ public final class TypedRestRbacFilter implements HttpServerFilter {
+                     java.util.Arrays.stream(methodRoute.getArgumentTypes()).map(Class::getName).toList()), methodRoute.getVariableValues());
+                 if (ExtensionDiscovery.matches(input)) return Mono.just(true);
+                 var operations = adapter.resolve(input);
+-                if (operations.isEmpty()) return Mono.just(false);
++                // A registered extension's own surface requires no typed operation; the extension applies its permissions.
++                if (operations.isEmpty()) return Mono.just(adapter.extensionOwned(input));
+                 var filters = io.kestra.webserver.converters.QueryFilterFormatBinder.getQueryFilters(query, 3, 20);
+                 var requestedDomain = TypedQueryDomains.fromFilters(filters, true);
+                 var planned = operations.stream().map(operation ->
+diff --git a/webserver/src/test/java/io/kestra/webserver/rbac/ExtensionResourceAdapterTest.java b/webserver/src/test/java/io/kestra/webserver/rbac/ExtensionResourceAdapterTest.java
+index e5d8c3b..462353f 100644
+--- a/webserver/src/test/java/io/kestra/webserver/rbac/ExtensionResourceAdapterTest.java
++++ b/webserver/src/test/java/io/kestra/webserver/rbac/ExtensionResourceAdapterTest.java
+@@ -4,35 +4,107 @@ import io.kestra.core.repositories.ExecutionRepositoryInterface;
+ import io.kestra.webserver.ui.UiExtensionDescriptorV1;
+ import io.kestra.webserver.ui.UiExtensionRegistry;
+ import io.micronaut.context.BeanProvider;
++import java.lang.reflect.Proxy;
++import java.time.Duration;
+ import java.util.List;
+ import java.util.Map;
++import java.util.concurrent.atomic.AtomicInteger;
+ import org.junit.jupiter.api.Test;
++import reactor.core.publisher.Flux;
++import reactor.core.publisher.Mono;
+ import static org.assertj.core.api.Assertions.*;
+ import static org.mockito.Mockito.*;
+-import static io.kestra.webserver.rbac.TypedAuthorization.*;
+
+ class ExtensionResourceAdapterTest {
+-    private OssRestOperationAdapter adapter() throws Exception {
++    private static final String ASSETS = "io.kestra.webserver.controllers.api.UiExtensionController";
++    private static final String API = "external.ExampleController";
++
++    private OssRestOperationAdapter adapter(boolean uniqueRegistry) throws Exception {
+         var registry = mock(UiExtensionRegistry.class);
+         when(registry.descriptors()).thenReturn(List.of(new UiExtensionDescriptorV1(1, "probe", "ui-extensions/probe", "page.js", List.of(), Map.of(), Map.of("en", "Probe"), null)));
+         var adapter = new OssRestOperationAdapter(mock(ExecutionRepositoryInterface.class));
+         var field = OssRestOperationAdapter.class.getDeclaredField("extensionRegistries"); field.setAccessible(true);
+-        field.set(adapter, new BeanProvider<UiExtensionRegistry>() { public UiExtensionRegistry get() { return registry; } public boolean isUnique() { return true; } });
++        field.set(adapter, new BeanProvider<UiExtensionRegistry>() { public UiExtensionRegistry get() { return registry; } public boolean isUnique() { return uniqueRegistry; } });
+         return adapter;
+     }
+-    private OssRestOperationAdapter.Request request(String method, String path, String controller, String handler, Map<String,Object> variables) {
++    private static OssRestOperationAdapter.Request request(String method, String path, String controller, String handler, Map<String,Object> variables) {
+         return new OssRestOperationAdapter.Request(new RestAuthorizationResolver.Request(method,path,Map.of(),null,new byte[0],controller,handler,List.of()),variables);
+     }
+-    @Test void resolvesRegisteredAssetsAndApiByActualMethod() throws Exception {
+-        var adapter = adapter();
+-        var asset = adapter.resolve(request("GET", "/ui-extensions/main/probe/page.js", "io.kestra.webserver.controllers.api.UiExtensionController", "asset", Map.of("tenant", "main", "id", "probe"))).getFirst();
+-        assertThat(asset.resource()).isEqualTo(Resource.EXTENSION); assertThat(asset.action()).isEqualTo(Action.READ); assertThat(asset.resourceId()).isEqualTo("probe");
+-        var write = adapter.resolve(request("PUT", "/api/v1/main/extensions/probe/applicationGroups/p", "external.ExampleController", "save", Map.of("tenant", "main", "id", "p"))).getFirst();
+-        assertThat(write.resource()).isEqualTo(Resource.EXTENSION); assertThat(write.resourceId()).isEqualTo("probe"); assertThat(write.action()).isEqualTo(Action.UPDATE); assertThat(write.sideEffect()).isEqualTo(SideEffect.STORAGE_WRITE);
++    @Test void ownsRegisteredAssetsAndBusinessApiWithoutResolvingAnOperation() throws Exception {
++        var adapter = adapter(true);
++        for (String method : List.of("GET", "HEAD")) {
++            var asset = request(method, "/ui-extensions/main/probe/page.js", ASSETS, "asset", Map.of("tenant", "main", "id", "probe"));
++            assertThat(adapter.extensionOwned(asset)).as("declared resource %s", method).isTrue();
++            assertThat(adapter.resolve(asset)).isEmpty();
++        }
++        for (var api : List.of(request("GET", "/api/v1/main/extensions/probe/applicationGroups/p", API, "read", Map.of("tenant", "main", "id", "p")),
++                request("PUT", "/api/v1/main/extensions/probe/applicationGroups/p", API, "save", Map.of("tenant", "main", "id", "p")),
++                request("POST", "/api/v1/main/extensions/probe", API, "create", Map.of("tenant", "main")))) {
++            assertThat(adapter.extensionOwned(api)).as("business API %s %s", api.route().method(), api.route().path()).isTrue();
++            assertThat(adapter.resolve(api)).isEmpty();
++        }
++    }
++    @Test void rejectsUnregisteredAmbiguousAndForeignRoutes() throws Exception {
++        var adapter = adapter(true);
++        for (var rejected : List.of(request("GET", "/api/v1/main/extensions/unknown/applicationGroups/p", API, "read", Map.of("tenant", "main", "id", "probe")),
++                request("GET", "/api/v1/main/extensions/probe-other/applicationGroups/p", API, "read", Map.of("tenant", "main")),
++                request("GET", "/api/v1/main/extensions/probe/../configs", API, "read", Map.of("tenant", "main")),
++                request("GET", "/api/v1/main/extensions/probe/%2e%2e/configs", API, "read", Map.of("tenant", "main")),
++                request("GET", "/api/v1/main/extensions/probe//configs", API, "read", Map.of("tenant", "main")),
++                request("GET", "/api/v1/main/extensions/probe/x", API, "read", Map.of("tenant", "other")),
++                request("GET", "/ui-extensions/main/unknown/page.js", ASSETS, "asset", Map.of("tenant", "main", "id", "unknown")),
++                request("GET", "/ui-extensions/main/probe/page.js", ASSETS, "asset", Map.of("tenant", "other", "id", "probe")),
++                request("POST", "/ui-extensions/main/probe/page.js", ASSETS, "asset", Map.of("tenant", "main", "id", "probe")),
++                request("GET", "/ui-extensions/main/manifest", ASSETS, "manifest", Map.of("tenant", "main")))) {
++            assertThat(adapter.extensionOwned(rejected)).as(rejected.route().method() + " " + rejected.route().path()).isFalse();
++            assertThat(adapter.resolve(rejected)).isEmpty();
++        }
++        var ambiguous = adapter(false);
++        var asset = request("GET", "/ui-extensions/main/probe/page.js", ASSETS, "asset", Map.of("tenant", "main", "id", "probe"));
++        assertThat(ambiguous.extensionOwned(asset)).isFalse();
++        assertThat(ambiguous.resolve(asset)).isEmpty();
++        assertThat(adapter.extensionOwned(null)).isFalse();
++    }
++    @Test void passesRegisteredExtensionInsideEvaluationBoundaryWithoutAskingTheGate() throws Exception {
++        var provider = new AuthorizationEvaluationTest.Policy();
++        var filter = new TypedRestRbacFilter(new RbacConfiguration(true, false), adapter(true), AuthorizationEvaluationTest.gate(provider),
++            new io.kestra.webserver.errors.ProblemFactory(new io.kestra.webserver.errors.ProblemMapperRegistry(List.of()), new io.kestra.core.utils.EditionProvider()));
++        var served = new AtomicInteger();
++        var observed = new java.util.concurrent.atomic.AtomicReference<String>();
++        var response = Flux.from(filter.doFilter(asset("probe", "reader"), ignored -> Mono.deferContextual(reactorContext -> {
++            // Observed where the extension's own controller runs: inside the evaluation boundary, with the invocation origin.
++            observed.set(provider.begins.get() + "/" + provider.closes.get() + "/"
++                + io.micronaut.core.async.propagation.ReactorPropagation.findContextElement(reactorContext,
++                    io.kestra.core.repositories.AuthorizationInvocationContext.class).isPresent());
++            served.incrementAndGet();
++            return Mono.<io.micronaut.http.MutableHttpResponse<?>>just(io.micronaut.http.HttpResponse.ok());
++        }))).single().block(Duration.ofSeconds(10));
++        assertThat(response.code()).isEqualTo(200);
++        assertThat(observed.get()).isEqualTo("1/0/true");
++        assertThat(served.get()).isEqualTo(1);
++        assertThat(provider.calls.get()).isZero();
++        assertThat(provider.begins.get()).isEqualTo(1);
++        assertThat(provider.closes.get()).isEqualTo(1);
++        var denied = Flux.from(filter.doFilter(asset("unknown", "reader"), ignored -> {
++            served.incrementAndGet();
++            return Mono.<io.micronaut.http.MutableHttpResponse<?>>just(io.micronaut.http.HttpResponse.ok());
++        })).single().block(Duration.ofSeconds(10));
++        assertThat(denied.code()).isEqualTo(403);
++        assertThat(served.get()).isEqualTo(1);
++        assertThat(provider.calls.get()).isZero();
+     }
+-    @Test void rejectsUnknownAndPrefixCollisionWithoutUsingChildObjectId() throws Exception {
+-        var adapter = adapter();
+-        assertThat(adapter.resolve(request("GET", "/api/v1/main/extensions/unknown/applicationGroups/p", "external.ExampleController", "read", Map.of("tenant", "main", "id", "probe")))).isEmpty();
+-        assertThat(adapter.resolve(request("GET", "/ui-extensions/main/unknown/page.js", "io.kestra.webserver.controllers.api.UiExtensionController", "asset", Map.of("tenant", "main", "id", "unknown")))).isEmpty();
++    private static io.micronaut.http.MutableHttpRequest<?> asset(String id, String subject) {
++        var request = io.micronaut.http.HttpRequest.GET("/ui-extensions/main/" + id + "/page.js");
++        request.setAttribute(io.micronaut.security.filters.SecurityFilter.AUTHENTICATION, io.micronaut.security.authentication.Authentication.build(subject, List.of()));
++        var route = (io.micronaut.web.router.MethodBasedRouteMatch<?, ?>) Proxy.newProxyInstance(ExtensionResourceAdapterTest.class.getClassLoader(),
++            new Class<?>[]{io.micronaut.web.router.MethodBasedRouteMatch.class}, (proxy, method, arguments) -> switch (method.getName()) {
++                case "getDeclaringType" -> io.kestra.webserver.controllers.api.UiExtensionController.class;
++                case "getMethodName" -> "asset";
++                case "getArgumentTypes" -> new Class<?>[0];
++                case "getVariableValues" -> Map.of("tenant", "main", "id", id);
++                default -> throw new UnsupportedOperationException(method.getName());
++            });
++        io.micronaut.web.router.RouteAttributes.setRouteMatch(request, route);
++        return request;
+     }
+ }
+diff --git a/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionControllerTest.java b/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionControllerTest.java
+index 2dd0696..d602c46 100644
+--- a/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionControllerTest.java
++++ b/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionControllerTest.java
+@@ -2,13 +2,8 @@ package io.kestra.webserver.ui;
+
+ import java.util.List;
+ import java.util.Map;
+-import java.util.concurrent.CompletableFuture;
+ import io.kestra.webserver.controllers.api.UiExtensionController;
+ import io.kestra.webserver.rbac.RbacConfiguration;
+-import io.kestra.webserver.rbac.TypedAuthorization;
+-import io.kestra.webserver.rbac.TypedAuthorizationGate;
+-import io.kestra.webserver.rbac.TypedAuthorizationResolver;
+-import io.micronaut.context.BeanProvider;
+ import io.micronaut.http.HttpRequest;
+ import io.micronaut.security.authentication.Authentication;
+ import io.micronaut.security.filters.SecurityFilter;
+@@ -17,54 +12,52 @@ import static org.junit.jupiter.api.Assertions.*;
+ import static org.mockito.Mockito.*;
+
+ class UiExtensionControllerTest {
+-    private static final UiExtensionDescriptorV1 DESCRIPTOR = new UiExtensionDescriptorV1(1, "probe", "ui-extensions/probe",
++    private static final UiExtensionDescriptorV1 PROBE = new UiExtensionDescriptorV1(1, "probe", "ui-extensions/probe",
+         "page.js", List.of(), Map.of(), Map.of("en", "Probe"), null);
+-    private BeanProvider<TypedAuthorizationResolver> provider() {
+-        return new BeanProvider<>() {
+-            @Override public TypedAuthorizationResolver get() {
+-                return (principal, operation) -> CompletableFuture.completedFuture(
+-                    principal.subject().equals("owner") && operation.resource() == TypedAuthorization.Resource.
+-EXTENSION && operation.action() == TypedAuthorization.Action.READ && "probe".equals(operation.resourceId())
++    private static final UiExtensionDescriptorV1 HIDDEN = new UiExtensionDescriptorV1(1, "hidden", "ui-extensions/hidden",
++        "page.js", List.of(), Map.of(), Map.of("en", "Hidden"), null);
+
+-                        ? TypedAuthorization.Decision.allow(TypedAuthorization.QueryDomain.unrestricted())
+-                        : TypedAuthorization.Decision.deny("Not a management identity"));
+-            }
+-            @Override public boolean isUnique() { return true; }
+-            @Override public boolean isPresent() { return true; }
+-        };
+-    }
+     private UiExtensionController controller(boolean enabled) {
+         var registry = mock(UiExtensionRegistry.class);
+-        when(registry.descriptors()).thenReturn(List.of(DESCRIPTOR));
+-        return new UiExtensionController(registry, new RbacConfiguration(enabled, false), new TypedAuthorizationGate(provider()));
++        when(registry.descriptors()).thenReturn(List.of(PROBE, HIDDEN));
++        return new UiExtensionController(registry, new RbacConfiguration(enabled, false));
+     }
++
+     private HttpRequest<?> request(String subject) {
+         var request = HttpRequest.GET("/ui-extensions/main/manifest");
+         if (subject != null) request.setAttribute(SecurityFilter.AUTHENTICATION, Authentication.build(subject, List.of()));
+         return request;
+     }
+-    @Test void shouldReturnEmptyMetadataForReaderAndNoIdentity() {
+-        var controller = controller(true);
+-        for (String subject : new String[]{"reader", null}) {
+-            var response = controller.manifest("main", request(subject)).block();
++
++    @Test void shouldReturnEveryRegisteredDescriptorWithoutAskingPermission() {
++        for (String subject : new String[]{"reader", "owner", "ordinary"}) {
++            var response = controller(true).manifest("main", request(subject));
+             assertEquals(200, response.code());
+-            assertTrue(response.body().extensions().isEmpty());
++            assertEquals(1, response.body().contractVersion());
++            assertEquals(List.of(PROBE, HIDDEN), response.body().extensions());
++            assertEquals("no-store", response.getHeaders().get("Cache-Control"));
+         }
+     }
+-    @Test void shouldReturnOnlyExplicitManagementEntries() {
+-        var response = controller(true).manifest("main", request("owner")).block();
+-        assertEquals(200, response.code());
+-        assertEquals(List.of(DESCRIPTOR), response.body().extensions());
+-        assertEquals("no-store", response.getHeaders().get("Cache-Control"));
++
++    @Test void shouldRejectMissingIdentityWhenRbacIsEnabled() {
++        var controller = controller(true);
++        assertEquals(401, controller.manifest("main", request(null)).code());
++        var blank = HttpRequest.GET("/ui-extensions/main/manifest");
++        blank.setAttribute(SecurityFilter.AUTHENTICATION, Authentication.build(" ", List.of()));
++        assertEquals(401, controller.manifest("main", blank).code());
+     }
++
+     @Test void shouldRejectUnknownTenantAndNeverReturnSpaForMissingAssets() {
+         var controller = controller(true);
+-        assertEquals(404, controller.manifest("other", request("owner")).block().code());
++        assertEquals(404, controller.manifest("other", request("owner")).code());
+         assertEquals(404, controller.asset("main", "probe", "missing.js").code());
+         assertEquals(404, controller.asset("main", "probe", "../page.js").code());
+         assertEquals(404, controller.asset("other", "probe", "page.js").code());
+     }
+-    @Test void shouldPreserveExistingAuthenticatedNoRbacVisibility() {
+-        assertEquals(1, controller(false).manifest("main", request("ordinary")).block().body().extensions().size());
++
++    @Test void shouldPreserveExistingNoRbacVisibility() {
++        var controller = controller(false);
++        assertEquals(List.of(PROBE, HIDDEN), controller.manifest("main", request("ordinary")).body().extensions());
++        assertEquals(List.of(PROBE, HIDDEN), controller.manifest("main", request(null)).body().extensions());
+     }
+ }
+diff --git a/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionEntryHttpTest.java b/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionEntryHttpTest.java
+index 2d9a172..f3c120d 100644
+--- a/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionEntryHttpTest.java
++++ b/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionEntryHttpTest.java
+@@ -20,6 +20,7 @@ import java.util.List;
+ import java.util.Map;
+ import java.util.concurrent.CompletableFuture;
+ import java.util.concurrent.CompletionStage;
++import java.util.concurrent.atomic.AtomicInteger;
+ import org.junit.jupiter.api.Test;
+ import reactor.core.publisher.Mono;
+ import static org.junit.jupiter.api.Assertions.*;
+@@ -36,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
+ @Property(name = "ui.extension.entry.probe", value = "true")
+ class UiExtensionEntryHttpTest {
+     @Inject EmbeddedServer server;
++    @Inject Policy policy;
+
+     private HttpResponse<String> get(String path, String subject) throws Exception {
+         var request = HttpRequest.newBuilder(server.getURI().resolve(path)).GET();
+@@ -43,36 +45,45 @@ class UiExtensionEntryHttpTest {
+         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
+     }
+
+-    @Test void discoversAllowedExtensionWithoutMetadataPermission() throws Exception {
++    @Test void discoversEveryRegisteredExtensionWithoutMetadataPermission() throws Exception {
++        int asks = policy.calls.get();
+         var response = get("/ui-extensions/main/manifest", "recovery");
+         assertEquals(200, response.statusCode());
+         assertTrue(response.body().contains("http-probe"));
+-        assertFalse(response.body().contains("hidden-probe"));
+-        assertEquals(403, get("/api/v1/configs", "recovery").statusCode());
++        assertTrue(response.body().contains("hidden-probe"));
+         assertEquals(200, get("/ui-extensions/main/http-probe/page.js", "recovery").statusCode());
+-        assertEquals(403, get("/ui-extensions/main/hidden-probe/page.js", "recovery").statusCode());
+-    }
+-
+-    @Test void zeroGrantDiscoveryIsEmptyAndAssetsRemainDenied() throws Exception {
+-        var response = get("/ui-extensions/main/manifest", "zero");
+-        assertEquals(200, response.statusCode());
+-        assertTrue(response.body().contains("\"extensions\":[]"));
+-        assertEquals(403, get("/api/v1/configs", "zero").statusCode());
+-        assertEquals(403, get("/ui-extensions/main/http-probe/page.js", "zero").statusCode());
++        assertEquals(200, get("/ui-extensions/main/hidden-probe/page.js", "recovery").statusCode());
++        assertEquals(asks, policy.calls.get());
++        assertEquals(403, get("/api/v1/configs", "recovery").statusCode());
++        assertEquals(asks + 1, policy.calls.get());
+     }
+
+     @Test void discoveryRemainsAuthenticatedAndTenantBound() throws Exception {
+         assertEquals(401, get("/ui-extensions/main/manifest", null).statusCode());
+         assertEquals(400, get("/ui-extensions/other/manifest", "recovery").statusCode());
++        assertEquals(401, get("/ui-extensions/main/http-probe/page.js", null).statusCode());
+         assertEquals(403, get("/ui-extensions/main/unknown/page.js", "recovery").statusCode());
+         assertEquals(404, get("/ui-extensions/main/http-probe/missing.js", "recovery").statusCode());
+     }
+
+-    @Test void policyFailureCannotExposeDescriptors() throws Exception {
++    @Test void providerFailureStillOpensRegisteredExtensionsButDeniesBusinessApi() throws Exception {
++        int asks = policy.calls.get();
+         var response = get("/ui-extensions/main/manifest", "failure");
+         assertEquals(200, response.statusCode());
+-        assertTrue(response.body().contains("\"extensions\":[]"));
+-        assertEquals(403, get("/ui-extensions/main/http-probe/page.js", "failure").statusCode());
++        assertTrue(response.body().contains("http-probe"));
++        assertTrue(response.body().contains("hidden-probe"));
++        assertEquals(200, get("/ui-extensions/main/http-probe/page.js", "failure").statusCode());
++        assertEquals(asks, policy.calls.get());
++        assertEquals(403, get("/api/v1/configs", "failure").statusCode());
++        assertEquals(asks + 1, policy.calls.get());
++    }
++
++    @Test void unregisteredExtensionStaysDeniedEvenWhenProviderAllowsEverything() throws Exception {
++        int asks = policy.calls.get();
++        assertEquals(403, get("/ui-extensions/main/unknown/page.js", "owner").statusCode());
++        assertEquals(403, get("/api/v1/main/extensions/unknown/page.js", "owner").statusCode());
++        assertEquals(asks, policy.calls.get());
++        assertEquals(200, get("/api/v1/configs", "owner").statusCode());
+     }
+
+     @Singleton
+@@ -87,11 +98,12 @@ class UiExtensionEntryHttpTest {
+     @Singleton
+     @Requires(property = "ui.extension.entry.probe", value = "true")
+     static class Policy implements TypedAuthorizationResolver {
++        final AtomicInteger calls = new AtomicInteger();
+         @Override public CompletionStage<TypedAuthorization.Decision> authorize(RbacAuthorizer.Principal principal, TypedAuthorization.Operation operation) {
++            calls.incrementAndGet();
+             if (principal.subject().equals("failure")) return CompletableFuture.failedFuture(new IllegalStateException());
+-            boolean allowed = principal.subject().equals("recovery") && operation.resource() == TypedAuthorization.Resource.EXTENSION
+-                && operation.action() == TypedAuthorization.Action.READ && "http-probe".equals(operation.resourceId());
+-            return CompletableFuture.completedFuture(allowed ? TypedAuthorization.Decision.allow(operation.queryDomain()) : TypedAuthorization.Decision.deny("Probe denied"));
++            return CompletableFuture.completedFuture(principal.subject().equals("owner")
++                ? TypedAuthorization.Decision.allow(operation.queryDomain()) : TypedAuthorization.Decision.deny("Probe denied"));
+         }
+     }
+
+diff --git a/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionHttpTest.java b/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionHttpTest.java
+index d1ff7f7..efac8d0 100644
+--- a/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionHttpTest.java
++++ b/webserver/src/test/java/io/kestra/webserver/ui/UiExtensionHttpTest.java
+@@ -8,12 +8,18 @@ import java.util.HexFormat;
+ import java.security.MessageDigest;
+ import java.util.concurrent.CompletableFuture;
+ import java.util.concurrent.CompletionStage;
++import java.util.concurrent.atomic.AtomicInteger;
+ import io.kestra.core.junit.annotations.KestraTest;
++import io.kestra.core.repositories.AuthorizationInvocationContext;
+ import io.kestra.webserver.rbac.RbacAuthorizer;
+ import io.kestra.webserver.rbac.TypedAuthorization;
+ import io.kestra.webserver.rbac.TypedAuthorizationResolver;
+ import io.micronaut.context.annotation.Property;
+ import io.micronaut.context.annotation.Requires;
++import io.micronaut.http.annotation.Body;
++import io.micronaut.http.annotation.Controller;
++import io.micronaut.http.annotation.Get;
++import io.micronaut.http.annotation.Post;
+ import io.micronaut.runtime.server.EmbeddedServer;
+ import io.micronaut.security.authentication.Authentication;
+ import io.micronaut.security.filters.AuthenticationFetcher;
+@@ -35,29 +41,91 @@ import static org.junit.jupiter.api.Assertions.*;
+ @Property(name = "ui.extension.http.probe", value = "true")
+ class UiExtensionHttpTest {
+     @Inject EmbeddedServer server;
++    @Inject Policy policy;
++    @Inject RegisteredApi registered;
++    @Inject OrphanApi orphan;
++    private static final String API = "/api/v1/main/extensions/http-probe/data";
++
+     private HttpResponse<String> get(String path, String subject) throws Exception {
+-        var request = java.net.http.HttpRequest.newBuilder(server.getURI().resolve(path)).GET();
++        return call("GET", path, subject, null, false);
++    }
++
++    /** A browser-like client sends its session cookie on every request; only such clients owe a CSRF token on writes. */
++    private HttpResponse<String> call(String method, String path, String subject, String body, boolean ambientCredential) throws Exception {
++        var request = java.net.http.HttpRequest.newBuilder(server.getURI().resolve(path));
+         if (subject != null) request.header("X-Ui-Probe", subject);
++        if (ambientCredential) request.header("Cookie", "JWT=test-ambient-session");
++        request.method(method, body == null ? java.net.http.HttpRequest.BodyPublishers.noBody()
++            : java.net.http.HttpRequest.BodyPublishers.ofString(body));
++        if (body != null) request.header("Content-Type", "application/json");
+         return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
+     }
+-    @Test void shouldDiscoverMetadataWithoutGrantingManagementOrServingSpaAssets() throws Exception {
++
++    @Test void shouldOpenRegisteredExtensionForEveryAuthenticatedIdentity() throws Exception {
++        int asks = policy.calls.get(), extensionAsks = policy.extensionAsks.get();
+         var reader = get("/ui-extensions/main/manifest", "reader");
+         assertEquals(200, reader.statusCode());
+-        assertTrue(reader.body().contains("\"extensions\":[]"));
+-        var owner = get("/ui-extensions/main/manifest", "owner");
+-        assertEquals(200, owner.statusCode());
+-        assertTrue(owner.body().contains("http-probe"));
++        assertTrue(reader.body().contains("http-probe"));
+         assertEquals(401, get("/ui-extensions/main/manifest", null).statusCode());
+-        assertEquals(403, get("/ui-extensions/main/http-probe/page.js", "reader").statusCode());
+-        var asset = get("/ui-extensions/main/http-probe/page.js", "owner");
++        var asset = get("/ui-extensions/main/http-probe/page.js", "reader");
+         assertEquals(200, asset.statusCode());
+         assertTrue(asset.headers().firstValue("content-type").orElse("").contains("application/javascript"));
+         assertEquals("export const contractVersion = 1;\n", asset.body());
+-        var missing = get("/ui-extensions/main/http-probe/missing.js", "owner");
++        assertEquals(401, get("/ui-extensions/main/http-probe/page.js", null).statusCode());
++        assertEquals(403, get("/ui-extensions/main/unknown/page.js", "reader").statusCode());
++        var missing = get("/ui-extensions/main/http-probe/missing.js", "reader");
+         assertEquals(404, missing.statusCode());
+         assertFalse(missing.body().contains("id=\"app\""));
+         assertEquals(200, get("/api/v1/configs", "reader").statusCode());
++        assertEquals(asks + 1, policy.calls.get());
++        assertEquals(extensionAsks, policy.extensionAsks.get());
++    }
++
++    @Test void shouldLeaveRegisteredBusinessApiToTheExtensionAndKeepHostGuards() throws Exception {
++        int served = registered.calls.get(), orphanServed = orphan.calls.get(), asks = policy.calls.get();
++        var read = call("GET", API, "reader", null, false);
++        assertEquals(200, read.statusCode(), read::body);
++        assertEquals("data:main:true", read.body());
++        var write = call("POST", API, "reader", "{\"value\":1}", false);
++        assertEquals(201, write.statusCode(), write::body);
++        assertEquals("created:{\"value\":1}", write.body());
++        assertEquals(served + 2, registered.calls.get());
++        assertEquals(200, call("GET", API, "reader", null, true).statusCode());
++        assertEquals(403, call("POST", API, "reader", "{\"value\":1}", true).statusCode());
++        assertEquals(401, call("POST", API, null, "{\"value\":1}", false).statusCode());
++        assertEquals(served + 3, registered.calls.get());
++        assertEquals(403, call("GET", "/api/v1/main/extensions/orphan-probe/data", "reader", null, false).statusCode());
++        assertEquals(orphanServed, orphan.calls.get());
++        assertEquals(asks, policy.calls.get());
++    }
++
++    @Controller("/api/v1/{tenant}/extensions/http-probe")
++    @Requires(property = "ui.extension.http.probe", value = "true")
++    static class RegisteredApi {
++        final AtomicInteger calls = new AtomicInteger();
++        @Get("/data")
++        io.micronaut.http.HttpResponse<String> read(String tenant) {
++            calls.incrementAndGet();
++            return io.micronaut.http.HttpResponse.ok("data:" + tenant + ":" + AuthorizationInvocationContext.current().isPresent());
++        }
++        @Post("/data")
++        io.micronaut.http.HttpResponse<String> write(String tenant, @Body String body) {
++            calls.incrementAndGet();
++            return io.micronaut.http.HttpResponse.created("created:" + body);
++        }
++    }
++
++    @Controller("/api/v1/{tenant}/extensions/orphan-probe")
++    @Requires(property = "ui.extension.http.probe", value = "true")
++    static class OrphanApi {
++        final AtomicInteger calls = new AtomicInteger();
++        @Get("/data")
++        io.micronaut.http.HttpResponse<String> read(String tenant) {
++            calls.incrementAndGet();
++            return io.micronaut.http.HttpResponse.ok("orphan:" + tenant);
++        }
+     }
++
+     @Singleton
+     @Requires(property = "ui.extension.http.probe", value = "true")
+     static class Identity implements AuthenticationFetcher<io.micronaut.http.HttpRequest<?>> {
+@@ -69,7 +137,10 @@ class UiExtensionHttpTest {
+     @Singleton
+     @Requires(property = "ui.extension.http.probe", value = "true")
+     static class Policy implements TypedAuthorizationResolver {
++        final AtomicInteger calls = new AtomicInteger(), extensionAsks = new AtomicInteger();
+         @Override public CompletionStage<TypedAuthorization.Decision> authorize(RbacAuthorizer.Principal principal, TypedAuthorization.Operation operation) {
++            calls.incrementAndGet();
++            if (operation.resource() == TypedAuthorization.Resource.EXTENSION) extensionAsks.incrementAndGet();
+             return CompletableFuture.completedFuture(principal.subject().equals("owner") || operation.resource() == TypedAuthorization.Resource.METADATA
+                 ? TypedAuthorization.Decision.allow(operation.queryDomain()) : TypedAuthorization.Decision.deny("Read-only identity"));
+         }

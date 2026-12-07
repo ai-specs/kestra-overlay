@@ -560,3 +560,24 @@ instance/traceId必须保留；部署仓六字段断言不得放宽。
 MCP四份XML各1项零跳过、form/env完整镜像门及dependency503各7项通过，
 SDK949与原生几何64通过。正式CI尚未运行，不宣称发布。机制与双方
 职责见extension-mechanisms.md REQ-0415。
+
+
+## R-UI-EXTENSION-OPEN：扩展菜单与扩展接口统一按认证开放（REQ-0417）
+
+入口 B 已接收（2026-12-07），已实施，本地验证中、未发布。patch 为
+`patches/webserver/0417-extension-authenticated-open.patch`，触达 7 个上游文件；按来源归属
+同步了 0340、0399、0401 的单个文件段。消费方 `kestra-plugin-amis-apps` 注册 UI 扩展描述
+`amis-apps`，用于列出 Flow 承载的页面。
+
+模式 B 的真实证据（改动前）：首装管理员登录后，描述清单只含授权扩展自身，该扩展的能力
+接口、列表接口和静态资源全部 403，直接打开页面跳转到拒绝页。原因是 REQ-0340/0362 把 UI
+扩展定义为管理页面并逐描述请求 `EXTENSION / READ`，该资源的策略由授权扩展决定，它只对
+自己的管理页面给出允许，扩展菜单能力因此被授权扩展独占。
+
+裁决：overlay 不新增权限概念。描述清单、已注册扩展的声明资源和业务接口对所有扩展统一
+开放，宿主只要求认证并保留 CSRF，不再构造 `EXTENSION / READ`、`EXTENSION / UPDATE`。
+菜单显示继续由描述自己的 `capabilityPath` 决定；权限由每个扩展在自己的接口内应用，
+使用宿主已公开的授权评估扩展点。未注册 id、其他 tenant 和歧义路径继续拒绝。
+
+移除条件：上游提供等价的已注册 UI 扩展按认证开放的菜单发现、声明资源与业务 API 入口。
+契约、探针、本地验证和组合验收条件见 `extension-mechanisms.md` REQ-0417。

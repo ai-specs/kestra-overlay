@@ -4,6 +4,7 @@
 # 来源：新写；线程归属有效红例与真实HTTP/H2、模式A/B、异步输出生命周期回归；不读取消费仓源码。
 # 触达上游文件：24个；详下方统一diff。
 # 移除条件：上游提供等价的AI可信主体、线程隔离、实际工具授权、异步撤权和取消释放机制。
+# 演进：REQ-0417 按来源归属收窄0340适配器分支，本补丁仅同步该文件段上下文；未引入业务逻辑。
 diff --git a/core/src/main/java/io/kestra/core/repositories/AuthorizationValidationContext.java b/core/src/main/java/io/kestra/core/repositories/AuthorizationValidationContext.java
 new file mode 100644
 index 0000000..ec47230
@@ -747,13 +748,13 @@ index 0000000..b6c00cb
 +    }
 +}
 diff --git a/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java b/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java
-index 61231c6..e976f96 100644
+index 7b48f10..76c4857 100644
 --- a/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java
 +++ b/webserver/src/main/java/io/kestra/webserver/rbac/OssRestOperationAdapter.java
-@@ -85,6 +85,12 @@ extension
- (
- request,
- tenant);
+@@ -81,6 +81,12 @@ public final class OssRestOperationAdapter {
+             return switch (route.controller()) {
+                 case "io.kestra.webserver.controllers.api.UiExtensionController" -> handler.equals("manifest") ? List.of() : handler.equals("sdk")
+                     ? metadata(tenant) : List.of();
 +                case "io.kestra.webserver.controllers.api.AiAgentController" -> switch (handler) {
 +                    case "get" -> List.of(new Operation(CONTRACT_VERSION, Source.REST, Resource.AI, Action.READ,
 +                        tenant, null, null, QueryDomain.unrestricted(), Coverage.SINGLE, Aggregate.NONE, SideEffect.READ_ONLY));

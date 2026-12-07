@@ -57,7 +57,7 @@ for suite, expected in {
     "AuthorizationHttpOriginBoundaryTest": len(HTTP_ORIGIN_TESTS),
     "AuthorizationEvaluationHttpTest": 2,
     "AuthorizationEvaluationApplicationGroupTest": 2,
-    "ExtensionResourceAdapterTest": 2,
+    "ExtensionResourceAdapterTest": 3,
     "TypedResourceDomainBoundaryTest": 3,
     "NamespaceFileDomainTest": 5,
     "NamespaceFileMetadataDomainTest": 3,
@@ -109,7 +109,7 @@ if int(dynamic_tools.attrib["tests"]) != 5 or any(
     raise SystemExit("FAIL: McpDynamicToolListTest must execute 5 tests without failures or skips")
 print("PASS: McpDynamicToolListTest: 5 tests executed, no failures or skips")
 
-for suite, expected in {"UiExtensionRegistryTest": 5, "UiExtensionControllerTest": 4, "UiExtensionHttpTest": 1}.items():
+for suite, expected in {"UiExtensionRegistryTest": 5, "UiExtensionControllerTest": 4, "UiExtensionHttpTest": 2}.items():
     report = ET.parse(results / f"TEST-io.kestra.webserver.ui.{suite}.xml").getroot()
     if int(report.attrib["tests"]) != expected or any(int(report.attrib.get(status, "0")) for status in ("failures", "errors", "skipped")):
         raise SystemExit(f"FAIL: {suite} must execute {expected} tests without failures or skips")

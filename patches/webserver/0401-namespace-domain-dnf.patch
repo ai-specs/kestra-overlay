@@ -2,8 +2,9 @@
 # 消费扩展仓: ai-specs/kestra-plugin-rbac
 # 状态: core
 # 来源: v2.0.11上下文适配（保留上游行为）； 新写；维护者2026-11-18接收的宿主公开契约修复，不含插件业务模型
-# 触达上游文件: 18 个
+# 触达上游文件: 17 个
 # 移除条件: 上游提供等价相关DNF补集代数与查询执行机制
+# 演进：REQ-0417 移除UiExtensionController逐描述授权，本补丁不再修订该文件，按来源归属；未引入业务逻辑。
 diff --git a/core/src/main/java/io/kestra/core/models/NamespaceDomain.java b/core/src/main/java/io/kestra/core/models/NamespaceDomain.java
 new file mode 100644
 index 0000000..22ea588
@@ -233,19 +234,6 @@ index 0000000..d18f7bc
 +        return namespace.eq(root).or(namespace.startsWith(root + "."));
 +    }
 +}
-diff --git a/webserver/src/main/java/io/kestra/webserver/controllers/api/UiExtensionController.java b/webserver/src/main/java/io/kestra/webserver/controllers/api/UiExtensionController.java
-index 4801eaa..aef6e3a 100644
---- a/webserver/src/main/java/io/kestra/webserver/controllers/api/UiExtensionController.java
-+++ b/webserver/src/main/java/io/kestra/webserver/controllers/api/UiExtensionController.java
-@@ -59,7 +59,7 @@ visible
-         Authentication authentication = request.getAttribute(SecurityFilter.AUTHENTICATION, Authentication.class).orElse(null);
-         if (authentication == null) return Mono.just(false);
-         var principal = new RbacAuthorizer.Principal(authentication.getName(), List.copyOf(authentication.getRoles()), null, null, List.of());
--        var operation = new TypedAuthorization.Operation(1, TypedAuthorization.Source.REST, TypedAuthorization.Resource.
-+        var operation = new TypedAuthorization.Operation(TypedAuthorization.CONTRACT_VERSION, TypedAuthorization.Source.REST, TypedAuthorization.Resource.
- EXTENSION
- ,
-             TypedAuthorization.Action.
 diff --git a/webserver/src/main/java/io/kestra/webserver/rbac/AiToolAuthorization.java b/webserver/src/main/java/io/kestra/webserver/rbac/AiToolAuthorization.java
 index b6c00cb..4ef3a25 100644
 --- a/webserver/src/main/java/io/kestra/webserver/rbac/AiToolAuthorization.java
