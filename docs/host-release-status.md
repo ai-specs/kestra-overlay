@@ -5,15 +5,15 @@
 | 项目 | 核对结果 |
 |---|---|
 | 上游 BASE | `v2.0.13` / `61da533e0754fcdd6c69cc2ae598dc9e72a0ccfe`，见 [BASE](../patches/BASE) |
-| 宿主提交 | `4c5ba4d59ab231c00e84722aac4865c8074e0d01` |
-| 成功 CI | [46373108361](https://github.com/ai-specs/kestra-overlay/actions/runs/46373108361)，2026-11-30 |
+| 宿主提交 | `31b4a788e315ae9e95d9cfd0c1a8f7b2c05a9f56` |
+| 成功 CI | [48484703872](https://github.com/ai-specs/kestra-overlay/actions/runs/48484703872)，2026-12-10 |
 | 作业 | `patch-verify`、`build-push`、`ui-sdk-blackbox`、`oidc-blackbox`、`promote` 全部 success |
-| 正式镜像 | `ghcr.io/ai-specs/kestra-overlay@sha256:4a5096f0c22506c0ad58be3a87ab47f86af67ffc18424f5d02fbb00ee16e391c` |
-| 补丁 | 70 个实际 patch；[manifest](../patches/manifest.tsv) 仍有旧候选状态注释，须结合本次发布证据阅读 |
+| 正式镜像 | `ghcr.io/ai-specs/kestra-overlay@sha256:2db8c870e536431269b3710bf003dc7934f24e39053eabe1f304a414d9788a11` |
+| 补丁 | 71 个实际 patch；本提交按维护者裁决收窄 0399（移除 AI 会话循环内 RBAC 改造），见 [AI 范围裁决](ai-scope-and-tool-authorization.md) |
 
-commit 与作业结论通过只读 `gh run view 46373108361 --repo ai-specs/kestra-overlay` 核对。
-同一运行的 `promote` 日志确认该 digest 已推广到 `v2.0.13-no-plugins` 和 `4c5ba4d`。
-本次文档整理没有构建镜像、运行 CI 或执行 Docker，没有重新下载全部报告并逐项审计矩阵、
+commit 与作业结论通过只读 `gh run view 48484703872 --repo ai-specs/kestra-overlay` 核对。
+同一运行的 `promote` 日志确认该 digest 已推广到 `v2.0.13-no-plugins`（并指向 `31b4a78`）。
+本次文档整理没有重新下载全部报告并逐项审计矩阵、
 hash 与 provenance。以上证据不等于独立插件 CI 或生产 Compose 验收通过。
 
 ## 已实现与历史依据

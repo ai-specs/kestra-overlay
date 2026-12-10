@@ -61,8 +61,10 @@ git show 61da533e0754fcdd6c69cc2ae598dc9e72a0ccfe:$P/ToolCatalog.java
 
 状态（2026-12-10 提交时）：补丁按 [AGENTS.md](../AGENTS.md) 第 5.3 节的 git 增量法重新生成（22 节，触达上游
 22 个文件），`./scripts/check-patches.sh` 结构门 15/0，`--apply-check` 在独立 BASE 上顺序应用
-17/0（71/71），完整 `./scripts/local-ci.sh` 全绿。本页随收窄后的补丁一起提交。**远端 CI 和镜像发布以该提交的 CI 运行和推广结果为准，提交时还没有执行。**
-新的正式镜像发布之前，已发布镜像仍含移除前的 0399；候选镜像不得作为插件的正式编译输入。
+17/0（71/71），完整 `./scripts/local-ci.sh` 全绿。该提交（`31b4a78`）的
+[CI 48484703872](https://github.com/ai-specs/kestra-overlay/actions/runs/48484703872) 五个作业全部成功，
+镜像已推广为 `ghcr.io/ai-specs/kestra-overlay@sha256:2db8c870e536431269b3710bf003dc7934f24e39053eabe1f304a414d9788a11`
+（见[正式宿主证据](host-release-status.md)）。消费方可以选择该镜像作为正式输入。
 
 移除后的行为变化，必须在组合验收中核对：
 
