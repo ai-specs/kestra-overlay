@@ -74,8 +74,7 @@ for suite, expected in {
 
 for suite, expected in {
     "controllers.api.AiAgentControllerTest": 9,
-    "controllers.api.AiOutputLifecycleTest": 8,
-    "controllers.api.AiTurnSchedulingTest": 5,
+    "controllers.api.AiTurnSchedulingTest": 6,
     "services.ai.agent.AiModeLifecycleTest": 8,
     "services.ai.agent.tool.ToolCatalogTest": 9,
     "services.ai.agent.tool.ToolResultBudgetTest": 4,

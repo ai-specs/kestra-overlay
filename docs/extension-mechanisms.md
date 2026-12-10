@@ -69,6 +69,9 @@ namespace 宇宙，不含 null，也不是 TENANT 资源；TENANT 不能携带 n
 
 ## 原生 AI provider 固定租户授权适配（2026-11-17，REQ-0400，未发布）
 
+> **2026-12-10 状态**：0400 未修改。它是 REST 路由适配，不修改 AI 循环；主控已提请维护者确认，
+> 答复前保持未修改。见 [AI 范围裁决](ai-scope-and-tool-authorization.md)。
+
 [src] 固定 BASE 的 AiController 路由为 `/api/v1/main/ai`，getProviders 没有 tenant
 路径变量。原 OssRestOperationAdapter 在控制器分派前拒绝缺少 tenant 的请求；手工
 添加 main 变量又会落到 SYSTEM 行政兜底。0400 在这两处之前精确检查完整控制器名、

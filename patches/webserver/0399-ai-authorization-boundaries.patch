@@ -1,10 +1,13 @@
-# 需求：绑定AI认证主体与线程归属；异步工具在新typed评估中检查实际资源、查询域和队列写入；取消撤权停止后续输出及晚到结果。
+# 需求：绑定AI认证主体与线程归属；工具派发及结果返回时在独立typed评估中检查实际资源、查询域和队列写入；取消信号传入长耗时工具；会话失败恢复线程空闲。
 # 消费扩展仓：ai-specs/kestra-plugin-rbac
 # 状态：core
-# 来源：新写；线程归属有效红例与真实HTTP/H2、模式A/B、异步输出生命周期回归；不读取消费仓源码。
-# 触达上游文件：24个；详下方统一diff。
-# 移除条件：上游提供等价的AI可信主体、线程隔离、实际工具授权、异步撤权和取消释放机制。
+# 来源：新写；线程归属有效红例与真实HTTP、模式A/B、工具授权及会话生命周期回归；不读取消费仓源码。
+# 触达上游文件：22个；详下方统一diff。
+# 移除条件：上游提供等价的AI可信主体、线程归属、实际工具授权和取消传递机制。
 # 演进：REQ-0417 按来源归属收窄0340适配器分支，本补丁仅同步该文件段上下文；未引入业务逻辑。
+# 演进：2026-12-10 按维护者裁决收窄（见AGENTS.md当前范围与docs/ai-scope-and-tool-authorization.md）：移除会话循环内的RBAC改造，
+#   即输出通道逐事件授权、对话入口及线程与消息写入前的重复评估；保留工具调用环节授权、线程归属、主体与取消信号传递、
+#   会话失败恢复空闲。授权在工具调用时执行，不在输出流上执行；未新增授权语义。
 diff --git a/core/src/main/java/io/kestra/core/repositories/AuthorizationValidationContext.java b/core/src/main/java/io/kestra/core/repositories/AuthorizationValidationContext.java
 new file mode 100644
 index 0000000..ec47230
@@ -139,86 +142,55 @@ index 0000000..ed236c0
 +    }
 +}
 diff --git a/webserver/src/main/java/io/kestra/webserver/controllers/api/AiAgentController.java b/webserver/src/main/java/io/kestra/webserver/controllers/api/AiAgentController.java
-index e35dbab..e9f0520 100644
+index e35dbab..72109aa 100644
 --- a/webserver/src/main/java/io/kestra/webserver/controllers/api/AiAgentController.java
 +++ b/webserver/src/main/java/io/kestra/webserver/controllers/api/AiAgentController.java
-@@ -52,8 +52,12 @@ import reactor.core.publisher.FluxSink;
-
- @Slf4j
- @Controller("/api/v1/{tenant}/ai/threads")
-+@io.micronaut.scheduling.annotation.ExecuteOn(io.micronaut.scheduling.TaskExecutors.IO)
- @Requires(bean = AiServiceManager.class)
- public class AiAgentController {
-+    @Inject
-+    io.kestra.webserver.rbac.AiAuthorization authorization;
-+
-     protected final TenantService tenantService;
-     private final AiServiceManager aiServiceManager;
-     private final AiThreadRepositoryInterface threadStore;
-@@ -99,6 +103,7 @@ public class AiAgentController {
-     @Operation(tags = { "AI" }, summary = "Create a Copilot conversation thread")
-     public ApiThreadSummary create(@Body final ApiCreateThreadRequest request) {
-         requireProvider(null);
-+        if (authorization != null) authorization.checkCurrent();
-         String tenant = tenantService.resolveTenant();
-         Instant now = Instant.now();
-         AgentThread thread = AgentThread.builder()
-@@ -145,13 +150,14 @@ public class AiAgentController {
-
-         AgentMode mode = request.mode() != null ? request.mode() : thread.mode();
-
-+        AgentPrincipal principal = principalResolver.resolve();
-+        if (authorization != null) authorization.checkCurrent();
-         acquireTurnPermit();
-         try {
-             AgentThread running = threadManager.tryMarkRunning(thread, mode, AgentThreadStatus.IDLE)
+@@ -151,7 +151,7 @@ public class AiAgentController {
                  .orElseThrow(() -> new ConflictException("A turn is already in flight for thread '" + threadId + "'"));
-
--            AgentPrincipal principal = principalResolver.resolve();
+ 
+             AgentPrincipal principal = principalResolver.resolve();
 -            return stream(
-+            return stream(principal, running,
++            return stream(running,
                  sink -> orchestrator.runTurn(
                      new AgentTurnContext(running, request.prompt(), mode, tenant, request.providerId(), principal, request.additionalContext()), sink
                  )
-@@ -181,6 +187,8 @@ public class AiAgentController {
-             throw new NotFoundException("No pending action for confirmationId %s".formatted(request.confirmationId()));
-         }
-
-+        AgentPrincipal principal = principalResolver.resolve();
-+        if (authorization != null) authorization.checkCurrent();
-         acquireTurnPermit();
-         try {
-             AgentThread running = threadManager.tryMarkRunning(thread, thread.mode(), AgentThreadStatus.AWAITING_CONFIRMATION)
-@@ -188,8 +196,7 @@ public class AiAgentController {
-
+@@ -189,7 +189,7 @@ public class AiAgentController {
              boolean approve = request.decision() == ApiDecision.APPROVE;
-
--            AgentPrincipal principal = principalResolver.resolve();
+ 
+             AgentPrincipal principal = principalResolver.resolve();
 -            return stream(sink -> orchestrator.resume(running, request.providerId(), approve, request.reason(), principal, sink));
-+            return stream(principal, running, sink -> orchestrator.resume(running, request.providerId(), approve, request.reason(), principal, sink));
++            return stream(running, sink -> orchestrator.resume(running, request.providerId(), approve, request.reason(), principal, sink));
          } catch (RuntimeException e) {
              turnGate.release();
              throw e;
-@@ -215,10 +222,10 @@ public class AiAgentController {
-      * task finishes (success or error) or when the client cancels before the task starts — guarded by an
-      * {@link AtomicBoolean} so the two paths never double-release.
+@@ -211,11 +211,12 @@ public class AiAgentController {
+ 
+     /**
+      * Offloads the turn onto a virtual thread and adapts it onto an SSE {@link Flux}. Takes ownership of the
+-     * turn permit acquired by the caller: the permit is released exactly once — either when the offloaded
+-     * task finishes (success or error) or when the client cancels before the task starts — guarded by an
+-     * {@link AtomicBoolean} so the two paths never double-release.
++     * turn permit acquired by the caller: the permit is released exactly once, after the offloaded task has
++     * finished (success, error, or a cancellation observed by the task), guarded by an {@link AtomicBoolean}
++     * so the paths never double-release. A failure before or during the task restores the thread to IDLE,
++     * so a later turn is not rejected as already in flight.
       */
 -    private Flux<Event<Object>> stream(final Consumer<TurnEventSink> work) {
-+    private Flux<Event<Object>> stream(final AgentPrincipal principal, final AgentThread running, final Consumer<TurnEventSink> work) {
++    private Flux<Event<Object>> stream(final AgentThread running, final Consumer<TurnEventSink> work) {
          return Flux.create(emitter ->
          {
--            FluxTurnEventSink sink = new FluxTurnEventSink(emitter);
-+            FluxTurnEventSink sink = new FluxTurnEventSink(emitter, authorization, principal);
-             AtomicBoolean released = new AtomicBoolean();
-             Runnable release = () -> {
-                 if (released.compareAndSet(false, true)) {
-@@ -228,18 +235,40 @@ public class AiAgentController {
-             emitter.onCancel(() ->
-             {
-                 sink.markCancelled();
+             FluxTurnEventSink sink = new FluxTurnEventSink(emitter);
+@@ -225,21 +226,36 @@ public class AiAgentController {
+                     turnGate.release();
+                 }
+             };
+-            emitter.onCancel(() ->
+-            {
+-                sink.markCancelled();
 -                release.run();
-             });
+-            });
 -            executor.execute(() ->
++            emitter.onCancel(sink::markCancelled);
 +            try { executor.execute(() ->
              {
                  try {
@@ -227,19 +199,15 @@ index e35dbab..e9f0520 100644
 +                        threadManager.resetToIdleIfExists(running.tenant(), running.uid());
 +                        return;
 +                    }
-+                    if (authorization == null) work.accept(sink);
-+                    else {
-+                        try (var cancelled = io.micronaut.core.propagation.PropagatedContext.getOrEmpty()
-+                                .plus(new io.kestra.webserver.rbac.AiAuthorization.Cancellation(sink::isCancelled)).propagate()) {
-+                            authorization.work(principal, () -> work.accept(sink));
-+                        }
++                    // A tool that runs long work reads this signal to stop after the client cancels.
++                    try (var cancelled = io.micronaut.core.propagation.PropagatedContext.getOrEmpty()
++                            .plus(new io.kestra.webserver.rbac.AiAuthorization.Cancellation(sink::isCancelled)).propagate()) {
++                        work.accept(sink);
 +                    }
                  } catch (Exception e) {
 +                    threadManager.resetToIdleIfExists(running.tenant(), running.uid());
                      sink.error(e);
                  } finally {
-+                    sink.complete();
-+                    sink.awaitOutput();
                      release.run();
                  }
 -            });
@@ -256,10 +224,10 @@ index e35dbab..e9f0520 100644
 +            }
          }, FluxSink.OverflowStrategy.BUFFER);
      }
-
-@@ -251,7 +280,10 @@ public class AiAgentController {
+ 
+@@ -251,7 +267,10 @@ public class AiAgentController {
      }
-
+ 
      protected String resolveUserId() {
 -        return null;
 +        return io.kestra.core.repositories.AuthorizationInvocationContext.currentRequest()
@@ -267,132 +235,14 @@ index e35dbab..e9f0520 100644
 +                io.micronaut.security.authentication.Authentication.class))
 +            .map(io.micronaut.security.authentication.Authentication::getName).orElse(null);
      }
-
+ 
      private void requireProvider(final String providerId) {
-@@ -264,37 +296,108 @@ public class AiAgentController {
-
-     /** Adapts the orchestrator's {@link TurnEventSink} onto a Reactor {@link FluxSink} of SSE events. */
-     private static final class FluxTurnEventSink implements TurnEventSink {
-+        private enum State { OPEN, DRAINING, CANCELLED, TERMINATED }
-+        private record Output(String event, Object payload, boolean terminal) {}
-+
-         private final FluxSink<Event<Object>> emitter;
--        private volatile boolean cancelled;
-+        private final io.kestra.webserver.rbac.AiAuthorization authorization;
-+        private final AgentPrincipal principal;
-+        private final java.util.concurrent.BlockingQueue<Output> pending =
-+            new java.util.concurrent.ArrayBlockingQueue<>(256);
-+        private final java.util.concurrent.ExecutorService output = java.util.concurrent.Executors.newSingleThreadExecutor(
-+            Thread.ofVirtual().name("ai-authorized-output").factory());
-+        private volatile State state = State.OPEN;
-
--        private FluxTurnEventSink(final FluxSink<Event<Object>> emitter) {
-+        private FluxTurnEventSink(final FluxSink<Event<Object>> emitter,
-+                io.kestra.webserver.rbac.AiAuthorization authorization, AgentPrincipal principal) {
-             this.emitter = emitter;
-+            this.authorization = authorization;
-+            this.principal = principal;
-+            emitter.onDispose(this::markCancelled);
-+            output.execute(this::drain);
-         }
-
--        void markCancelled() {
--            this.cancelled = true;
-+        synchronized void markCancelled() {
-+            if (state == State.TERMINATED || state == State.CANCELLED) return;
-+            state = State.CANCELLED;
-+            pending.clear();
-+            output.shutdownNow();
-+        }
-+
-+        void awaitOutput() {
-+            try {
-+                if (!output.awaitTermination(45, java.util.concurrent.TimeUnit.SECONDS)) {
-+                    fail(new IllegalStateException("AI output drain timed out"));
-+                }
-+            } catch (InterruptedException interrupted) {
-+                markCancelled();
-+                Thread.currentThread().interrupt();
-+            }
-         }
-
-         @Override
-         public boolean isCancelled() {
--            return cancelled;
-+            return state == State.CANCELLED || state == State.TERMINATED;
-         }
-
-         @Override
-         public void emit(final String event, final Object payload) {
--            emitter.next(Event.of(payload).name(event));
-+            enqueue(new Output(event, payload, false));
-         }
-
-         @Override
-         public void complete() {
--            emitter.complete();
-+            enqueue(new Output(null, null, true));
-         }
-
-         @Override
-         public void error(final Throwable error) {
-             String message = error.getMessage() != null ? error.getMessage() : error.getClass().getSimpleName();
--            emit(AgentEvents.ERROR, new AgentEvents.ErrorEvent(message));
--            complete();
-+            enqueue(new Output(AgentEvents.ERROR, new AgentEvents.ErrorEvent(message), true));
-+        }
-+
-+        private synchronized void enqueue(Output item) {
-+            if (state != State.OPEN) return;
-+            if (item.terminal()) state = State.DRAINING;
-+            if (!pending.offer(item)) fail(new IllegalStateException("AI output queue capacity exceeded"));
-+        }
-+
-+        private void drain() {
-+            try {
-+                while (!isCancelled()) {
-+                    Output item = pending.poll(1, java.util.concurrent.TimeUnit.SECONDS);
-+                    if (isCancelled()) return;
-+                    if (authorization != null && authorization.enabled())
-+                        authorization.entry(principal, () -> Boolean.TRUE);
-+                    if (item == null) continue;
-+                    synchronized (this) {
-+                        if (isCancelled()) return;
-+                        if (item.event() != null) emitter.next(Event.of(item.payload()).name(item.event()));
-+                        if (item.terminal()) {
-+                            state = State.TERMINATED;
-+                            emitter.complete();
-+                            return;
-+                        }
-+                    }
-+                }
-+            } catch (InterruptedException interrupted) {
-+                if (!isCancelled()) fail(new java.util.concurrent.CancellationException("AI output interrupted"));
-+                Thread.currentThread().interrupt();
-+            } catch (RuntimeException failure) {
-+                fail(authorization != null && authorization.enabled()
-+                    ? io.kestra.webserver.rbac.AiAuthorization.denied() : failure);
-+            } finally {
-+                pending.clear();
-+                output.shutdown();
-+            }
-+        }
-+
-+        private synchronized void fail(Throwable failure) {
-+            if (isCancelled()) return;
-+            state = State.CANCELLED;
-+            pending.clear();
-+            output.shutdownNow();
-+            emitter.error(failure);
-         }
-     }
- }
 diff --git a/webserver/src/main/java/io/kestra/webserver/rbac/AiAuthorization.java b/webserver/src/main/java/io/kestra/webserver/rbac/AiAuthorization.java
 new file mode 100644
-index 0000000..6ea064a
+index 0000000..7248b05
 --- /dev/null
 +++ b/webserver/src/main/java/io/kestra/webserver/rbac/AiAuthorization.java
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,106 @@
 +package io.kestra.webserver.rbac;
 +
 +import io.kestra.core.ai.agent.models.AgentPrincipal;
@@ -417,9 +267,11 @@ index 0000000..6ea064a
 +import reactor.core.publisher.Mono;
 +import static io.kestra.webserver.rbac.TypedAuthorization.*;
 +
-+/** Carries caller identity, never a request's evaluation or connection, into AI work. */
++/** Carries caller identity, never a request's evaluation or connection, into tool calls. Authorization runs
++ *  when a tool is dispatched and when its result is returned; the conversation loop itself is not modified. */
 +@Singleton
 +public final class AiAuthorization {
++    private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(AiAuthorization.class);
 +    public record Caller(RbacAuthorizer.Principal principal, String tenant, String owner,
 +                         HttpRequest<?> request) implements AgentPrincipal, PropagatedContextElement {
 +        @Override public String toString() {return "AI caller [redacted]";}
@@ -445,16 +297,6 @@ index 0000000..6ea064a
 +        if(subject==null||subject.isBlank()||tenant==null)throw denied();
 +        return new Caller(new RbacAuthorizer.Principal(subject,List.copyOf(authentication.getRoles()),null,null,List.of()),tenant,subject,request);
 +    }
-+    public String owner(){var caller=capture();return caller==null?null:caller.owner();}
-+    public void work(AgentPrincipal principal,Runnable action) {
-+        if(!enabled()) {action.run();return;}
-+        var caller=caller(principal);
-+        var context=origin(caller).plus(caller);
-+        var cancellation=PropagatedContext.getOrEmpty().find(Cancellation.class).orElse(null);
-+        if(cancellation!=null)context=context.plus(cancellation);
-+        try(var ignored=context.propagate()) {checkCurrent();action.run();}
-+    }
-+    public void checkCurrent(){if(enabled())checked(capture(),List.of(entry(capture().tenant())),()->Boolean.TRUE);}
 +    public <T>T checked(AgentPrincipal principal,List<Operation> operations,Supplier<T> action) {
 +        if(!enabled())return action.get();
 +        var caller=caller(principal);
@@ -462,7 +304,17 @@ index 0000000..6ea064a
 +        var source=gate.boundary(caller.principal(),caller.tenant(),()->Flux.fromIterable(operations)
 +            .concatMap(operation->gate.authorize(caller.principal(),operation))
 +            .collectList().flatMapMany(decisions -> {
-+                if (decisions.stream().anyMatch(decision -> !decision.allowed())) return Flux.error(denied());
++                if (decisions.stream().anyMatch(decision -> !decision.allowed())) {
++                    // Audit record for a denied tool operation. Tool arguments and results are never logged.
++                    for (int index = 0; index < operations.size(); index++) {
++                        if (decisions.get(index).allowed()) continue;
++                        Operation operation = operations.get(index);
++                        LOGGER.warn("AI tool authorization denied: subject={} resource={} action={} namespace={} resourceId={} reason={}",
++                            caller.principal().subject(), operation.resource(), operation.action(), operation.namespace(),
++                            operation.resourceId(), decisions.get(index).reason());
++                    }
++                    return Flux.error(denied());
++                }
 +                return AuthorizationEvaluationContext.call(() -> {
 +                    var domains = new HashMap<String, QueryDomain>();
 +                    for (int index=0; index<operations.size(); index++) {
@@ -786,52 +638,6 @@ index c684ab9..be3ab52 100644
                  && resource != Resource.MCP_SERVER && resource != Resource.DASHBOARD && resource != Resource.BLUEPRINT
  && resource != Resource.EXTENSION
  )
-diff --git a/webserver/src/main/java/io/kestra/webserver/services/ai/agent/AiThreadManager.java b/webserver/src/main/java/io/kestra/webserver/services/ai/agent/AiThreadManager.java
-index cc3ffa8..c9e5546 100644
---- a/webserver/src/main/java/io/kestra/webserver/services/ai/agent/AiThreadManager.java
-+++ b/webserver/src/main/java/io/kestra/webserver/services/ai/agent/AiThreadManager.java
-@@ -31,6 +31,9 @@ import jakarta.inject.Singleton;
-  */
- @Singleton
- public class AiThreadManager {
-+    @Inject
-+    io.kestra.webserver.rbac.AiAuthorization authorization;
-+
-     private static final int MAX_TITLE_LENGTH = 60;
-
-     private final AiThreadRepositoryInterface threadStore;
-@@ -73,6 +76,7 @@ public class AiThreadManager {
-     }
-
-     public Optional<AgentThread> tryMarkRunning(final AgentThread thread, final AgentMode mode, final AgentThreadStatus expected) {
-+        if (authorization != null) authorization.checkCurrent();
-         return threadStore.updateIf(
-             thread.tenant(), thread.uid(), expected, t -> t.toBuilder()
-                 .status(AgentThreadStatus.RUNNING)
-@@ -89,6 +93,7 @@ public class AiThreadManager {
-      * nothing else is captured.
-      */
-     public AgentThread markAwaiting(final AgentThread thread, final String confirmationId) {
-+        if (authorization != null) authorization.checkCurrent();
-         return threadStore.save(
-             thread.withStatus(AgentThreadStatus.AWAITING_CONFIRMATION)
-                 .withPendingConfirmationId(confirmationId)
-@@ -143,6 +148,7 @@ public class AiThreadManager {
-     }
-
-     public void appendArtefactDraft(final String tenant, final String threadId, final String traceId, final ArtefactDraft draft) {
-+        if (authorization != null) authorization.checkCurrent();
-         messageStore.append(
-             AgentMessage.builder()
-                 .uid(newMessageUid())
-@@ -171,6 +177,7 @@ public class AiThreadManager {
-
-     private void append(final String tenant, final String threadId, final String traceId, final AgentMessageRole role, final AgentMessageType type,
-         final String content, final AgentToolCall toolCall, final Map<String, Object> toolResult) {
-+        if (type != AgentMessageType.CANCELLED && authorization != null) authorization.checkCurrent();
-         messageStore.append(
-             AgentMessage.builder()
-                 .uid(newMessageUid())
 diff --git a/webserver/src/main/java/io/kestra/webserver/services/ai/agent/DefaultAgentPrincipalResolver.java b/webserver/src/main/java/io/kestra/webserver/services/ai/agent/DefaultAgentPrincipalResolver.java
 index a1a78e5..a6797f5 100644
 --- a/webserver/src/main/java/io/kestra/webserver/services/ai/agent/DefaultAgentPrincipalResolver.java
@@ -1259,237 +1065,6 @@ index 2c23050..871fc97 100644
          return Flux.from(sseClient.eventStream(request, Argument.of(Map.class)))
              .collectList()
              .block(Duration.ofSeconds(20));
-diff --git a/webserver/src/test/java/io/kestra/webserver/controllers/api/AiOutputLifecycleTest.java b/webserver/src/test/java/io/kestra/webserver/controllers/api/AiOutputLifecycleTest.java
-new file mode 100644
-index 0000000..f49f54e
---- /dev/null
-+++ b/webserver/src/test/java/io/kestra/webserver/controllers/api/AiOutputLifecycleTest.java
-@@ -0,0 +1,225 @@
-+package io.kestra.webserver.controllers.api;
-+
-+import java.lang.reflect.Constructor;
-+import java.lang.reflect.Field;
-+import java.lang.reflect.Method;
-+import java.time.Duration;
-+import java.util.List;
-+import java.util.concurrent.CopyOnWriteArrayList;
-+import java.util.concurrent.CountDownLatch;
-+import java.util.concurrent.ExecutorService;
-+import java.util.concurrent.TimeUnit;
-+import java.util.concurrent.atomic.AtomicInteger;
-+import java.util.function.Supplier;
-+
-+import io.kestra.core.ai.agent.models.AgentPrincipal;
-+import io.kestra.webserver.rbac.AiAuthorization;
-+import io.kestra.webserver.services.ai.agent.TurnEventSink;
-+import io.kestra.webserver.services.ai.agent.data.AgentEvents;
-+import io.micronaut.http.sse.Event;
-+import org.junit.jupiter.api.Test;
-+import reactor.core.publisher.FluxSink;
-+import reactor.core.scheduler.Schedulers;
-+
-+import static org.assertj.core.api.Assertions.*;
-+import static org.awaitility.Awaitility.await;
-+import static org.mockito.Mockito.*;
-+
-+class AiOutputLifecycleTest {
-+    @Test
-+    void shouldNeverBlockAuthorizationOnNonBlockingCallbackThread() throws Exception {
-+        try (Harness harness = new Harness(true)) {
-+            doAnswer(invocation -> {
-+                assertThat(Schedulers.isInNonBlockingThread()).isFalse();
-+                assertThat(Thread.currentThread().getName()).isEqualTo("ai-authorized-output");
-+                return ((Supplier<?>) invocation.getArgument(1)).get();
-+            }).when(harness.authorization).entry(any(), any());
-+            Schedulers.parallel().schedule(() -> {
-+                harness.sink.isCancelled();
-+                harness.sink.emit(AgentEvents.TOKEN, "first");
-+                harness.sink.complete();
-+            });
-+            harness.finished();
-+            assertThat(harness.events).containsExactly(AgentEvents.TOKEN);
-+            assertThat(harness.completed.get()).isEqualTo(1);
-+            assertThat(harness.errors).isEmpty();
-+        }
-+    }
-+
-+    @Test
-+    void shouldSealCompleteAndRejectLateEventsWithoutNewAuthorization() throws Exception {
-+        try (Harness harness = new Harness(true)) {
-+            CountDownLatch entered = new CountDownLatch(1);
-+            CountDownLatch release = new CountDownLatch(1);
-+            AtomicInteger authorizations = new AtomicInteger();
-+            doAnswer(invocation -> {
-+                if (authorizations.incrementAndGet() == 1) {
-+                    entered.countDown();
-+                    if (!release.await(3, TimeUnit.SECONDS)) throw new AssertionError("Gate not released");
-+                }
-+                return Boolean.TRUE;
-+            }).when(harness.authorization).entry(any(), any());
-+            harness.sink.emit(AgentEvents.TOKEN, "first");
-+            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
-+            harness.sink.emit(AgentEvents.DONE, "idle");
-+            harness.sink.complete();
-+            harness.sink.emit(AgentEvents.TOKEN, "late");
-+            harness.sink.error(new IllegalStateException("late error"));
-+            harness.sink.complete();
-+            release.countDown();
-+            harness.finished();
-+            assertThat(harness.events).containsExactly(AgentEvents.TOKEN, AgentEvents.DONE);
-+            assertThat(harness.completed.get()).isEqualTo(1);
-+            assertThat(authorizations.get()).isEqualTo(3);
-+            assertThat(harness.errors).isEmpty();
-+        }
-+    }
-+
-+    @Test
-+    void shouldDropQueuedEventsAndTerminateExecutorWhenAuthorizationRevoked() throws Exception {
-+        try (Harness harness = new Harness(true)) {
-+            CountDownLatch entered = new CountDownLatch(1);
-+            CountDownLatch revoke = new CountDownLatch(1);
-+            doAnswer(invocation -> {
-+                entered.countDown();
-+                if (!revoke.await(3, TimeUnit.SECONDS)) throw new AssertionError("Revocation not released");
-+                throw AiAuthorization.denied();
-+            }).when(harness.authorization).entry(any(), any());
-+            harness.sink.emit(AgentEvents.TOKEN, "held");
-+            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
-+            harness.sink.emit(AgentEvents.TOKEN, "queued");
-+            harness.sink.complete();
-+            revoke.countDown();
-+            harness.finished();
-+            assertThat(harness.sink.isCancelled()).isTrue();
-+            assertThat(harness.events).isEmpty();
-+            assertThat(harness.errors).hasSize(1);
-+            assertThat(harness.completed.get()).isZero();
-+        }
-+    }
-+
-+    @Test
-+    void shouldShutdownIdleOutputWorkerWhenPeriodicAuthorizationRevoked() throws Exception {
-+        try (Harness harness = new Harness(true)) {
-+            harness.sink.emit(AgentEvents.TOKEN, "allowed");
-+            await().atMost(Duration.ofSeconds(3)).untilAsserted(() -> assertThat(harness.events).hasSize(1));
-+            doThrow(AiAuthorization.denied()).when(harness.authorization).entry(any(), any());
-+            harness.finished();
-+            assertThat(harness.errors).hasSize(1);
-+            assertThat(harness.sink.isCancelled()).isTrue();
-+        }
-+    }
-+
-+    @Test
-+    void shouldCancelAndClearQueueWithoutAnyFurtherOutput() throws Exception {
-+        try (Harness harness = new Harness(true)) {
-+            CountDownLatch entered = new CountDownLatch(1);
-+            doAnswer(invocation -> {
-+                entered.countDown();
-+                new CountDownLatch(1).await();
-+                return Boolean.TRUE;
-+            }).when(harness.authorization).entry(any(), any());
-+            harness.sink.emit(AgentEvents.TOKEN, "held");
-+            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
-+            harness.sink.emit(AgentEvents.TOKEN, "queued");
-+            harness.cancel();
-+            harness.sink.emit(AgentEvents.TOKEN, "late");
-+            harness.sink.complete();
-+            harness.finished();
-+            assertThat(harness.events).isEmpty();
-+            assertThat(harness.errors).isEmpty();
-+            assertThat(harness.completed.get()).isZero();
-+            assertThat(harness.sink.isCancelled()).isTrue();
-+        }
-+    }
-+
-+    @Test
-+    void shouldFailClosedWhenBoundedQueueSaturates() throws Exception {
-+        try (Harness harness = new Harness(true)) {
-+            CountDownLatch entered = new CountDownLatch(1);
-+            doAnswer(invocation -> {
-+                entered.countDown();
-+                new CountDownLatch(1).await();
-+                return Boolean.TRUE;
-+            }).when(harness.authorization).entry(any(), any());
-+            harness.sink.emit(AgentEvents.TOKEN, "held");
-+            assertThat(entered.await(3, TimeUnit.SECONDS)).isTrue();
-+            for (int index = 0; index < 257; index++) harness.sink.emit(AgentEvents.TOKEN, index);
-+            harness.finished();
-+            assertThat(harness.events).isEmpty();
-+            assertThat(harness.errors).hasSize(1);
-+            assertThat(harness.errors.getFirst()).hasMessageContaining("capacity exceeded");
-+            assertThat(harness.sink.isCancelled()).isTrue();
-+        }
-+    }
-+
-+    @Test
-+    void shouldDrainTokenDoneAndCompleteWithoutCallingProviderWhenRbacDisabled() throws Exception {
-+        try (Harness harness = new Harness(false)) {
-+            harness.sink.emit(AgentEvents.TOKEN, "first");
-+            harness.sink.emit(AgentEvents.DONE, "idle");
-+            harness.sink.complete();
-+            harness.finished();
-+            assertThat(harness.events).containsExactly(AgentEvents.TOKEN, AgentEvents.DONE);
-+            assertThat(harness.completed.get()).isEqualTo(1);
-+            verify(harness.authorization, never()).entry(any(), any());
-+        }
-+    }
-+
-+    @Test
-+    void shouldKeepErrorAndCompletionAtomicAgainstLateCallbacks() throws Exception {
-+        try (Harness harness = new Harness(false)) {
-+            harness.sink.emit(AgentEvents.TOKEN, "first");
-+            harness.sink.error(new IllegalStateException("model failed"));
-+            harness.sink.emit(AgentEvents.TOKEN, "late");
-+            harness.finished();
-+            assertThat(harness.events).containsExactly(AgentEvents.TOKEN, AgentEvents.ERROR);
-+            assertThat(harness.completed.get()).isEqualTo(1);
-+            assertThat(harness.errors).isEmpty();
-+        }
-+    }
-+
-+    private static final class Harness implements AutoCloseable {
-+        final AiAuthorization authorization = mock(AiAuthorization.class);
-+        final List<String> events = new CopyOnWriteArrayList<>();
-+        final List<Throwable> errors = new CopyOnWriteArrayList<>();
-+        final AtomicInteger completed = new AtomicInteger();
-+        final TurnEventSink sink;
-+        final ExecutorService executor;
-+        final Method cancel;
-+
-+        @SuppressWarnings("unchecked")
-+        Harness(boolean enabled) throws Exception {
-+            when(authorization.enabled()).thenReturn(enabled);
-+            when(authorization.entry(any(), any())).thenAnswer(invocation -> ((Supplier<?>) invocation.getArgument(1)).get());
-+            FluxSink<Event<Object>> emitter = mock(FluxSink.class);
-+            doAnswer(invocation -> {
-+                events.add(((Event<?>) invocation.getArgument(0)).getName());
-+                return emitter;
-+            }).when(emitter).next(any());
-+            doAnswer(invocation -> { completed.incrementAndGet(); return null; }).when(emitter).complete();
-+            doAnswer(invocation -> { errors.add(invocation.getArgument(0)); return null; }).when(emitter).error(any());
-+            Class<?> type = Class.forName(AiAgentController.class.getName() + "$FluxTurnEventSink");
-+            Constructor<?> constructor = type.getDeclaredConstructor(FluxSink.class, AiAuthorization.class, AgentPrincipal.class);
-+            constructor.setAccessible(true);
-+            sink = (TurnEventSink) constructor.newInstance(emitter, authorization, null);
-+            Field field = type.getDeclaredField("output");
-+            field.setAccessible(true);
-+            executor = (ExecutorService) field.get(sink);
-+            cancel = type.getDeclaredMethod("markCancelled");
-+            cancel.setAccessible(true);
-+        }
-+
-+        void cancel() throws Exception { cancel.invoke(sink); }
-+
-+        void finished() throws Exception {
-+            assertThat(executor.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
-+        }
-+
-+        @Override
-+        public void close() throws Exception {
-+            cancel();
-+            assertThat(executor.awaitTermination(3, TimeUnit.SECONDS)).isTrue();
-+        }
-+    }
-+}
 diff --git a/webserver/src/test/java/io/kestra/webserver/rbac/AiAuthorFlowBoundaryTest.java b/webserver/src/test/java/io/kestra/webserver/rbac/AiAuthorFlowBoundaryTest.java
 new file mode 100644
 index 0000000..a3e83a9
@@ -1701,10 +1276,10 @@ index 0000000..a3e83a9
 +}
 diff --git a/webserver/src/test/java/io/kestra/webserver/rbac/AiAuthorizationHttpTest.java b/webserver/src/test/java/io/kestra/webserver/rbac/AiAuthorizationHttpTest.java
 new file mode 100644
-index 0000000..2825b3f
+index 0000000..cdb5a7a
 --- /dev/null
 +++ b/webserver/src/test/java/io/kestra/webserver/rbac/AiAuthorizationHttpTest.java
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,332 @@
 +package io.kestra.webserver.rbac;
 +
 +import java.lang.reflect.Field;
@@ -1880,7 +1455,7 @@ index 0000000..2825b3f
 +    }
 +
 +    @Test
-+    void shouldTerminateWaitingModelAfterRevocationWithoutDispatchingToolsAndCloseEvaluations() throws Exception {
++    void shouldDenyToolCallAfterRevocationAndCloseEvaluations() throws Exception {
 +        String thread = create("alice");
 +        model.waiting.set(true);
 +        CompletableFuture<HttpResponse<String>> response = client.sendAsync(
@@ -1888,15 +1463,21 @@ index 0000000..2825b3f
 +        try {
 +            assertThat(model.started.await(5, TimeUnit.SECONDS)).isTrue();
 +            policy.allowed.set(false);
-+            response.handle((result, failure) -> Boolean.TRUE).get(8, TimeUnit.SECONDS);
-+            await().atMost(Duration.ofSeconds(5)).until(model.handle::isCancelled);
-+            await().atMost(Duration.ofSeconds(5)).until(() -> threads.find("main", thread).orElseThrow().status() == AgentThreadStatus.IDLE);
-+            assertThat(policy.toolOperations.get()).isZero();
-+            assertThat(messages.load("main", thread)).noneMatch(message -> message.type() == AgentMessageType.TOOL_CALL);
++            // Revocation takes effect when the tool call is dispatched. The output stream itself is not re-evaluated.
++            model.waiting.set(false);
++            model.responses.add(AiMessage.from("I cannot list the flows."));
 +            model.pending.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("", List.of(
 +                ToolExecutionRequest.builder().id("late-list").name("list_flows").arguments("{}").build()))).build());
-+            assertThat(policy.toolOperations.get()).isZero();
-+            assertThat(model.calls.get()).isEqualTo(1);
++            assertThat(response.handle((result, failure) -> Boolean.TRUE).get(8, TimeUnit.SECONDS)).isTrue();
++            assertThat(response.get().statusCode()).isEqualTo(200);
++            assertThat(model.calls.get()).isEqualTo(2);
++            String events = response.get().body().replace("event: ", "event:");
++            assertThat(events).contains("event:tool_call", "event:done");
++            assertThat(policy.toolOperations.get()).isPositive();
++            assertThat(threads.find("main", thread).orElseThrow().status()).isEqualTo(AgentThreadStatus.IDLE);
++            String savedResults = JacksonMapper.ofJson().writeValueAsString(messages.load("main", thread).stream()
++                .filter(message -> message.type() == AgentMessageType.TOOL_RESULT).map(message -> message.toolResult()).toList());
++            assertThat(savedResults).contains("error").doesNotContain("company.a", "company.b", "outside");
 +            awaitBalanced();
 +        } finally {
 +            response.cancel(true);
@@ -2033,10 +1614,10 @@ index 0000000..2825b3f
 +}
 diff --git a/webserver/src/test/java/io/kestra/webserver/rbac/AiAuthorizationTest.java b/webserver/src/test/java/io/kestra/webserver/rbac/AiAuthorizationTest.java
 new file mode 100644
-index 0000000..efabbd0
+index 0000000..1f509af
 --- /dev/null
 +++ b/webserver/src/test/java/io/kestra/webserver/rbac/AiAuthorizationTest.java
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,75 @@
 +package io.kestra.webserver.rbac;
 +
 +import io.kestra.core.ai.agent.models.AgentPrincipal;
@@ -2079,19 +1660,21 @@ index 0000000..efabbd0
 +        var result=auth(false).checked(null,List.of(),()->"native");assertThat(result).isEqualTo("native");verifyNoInteractions(gate);
 +    }
 +    @Test void modeACapturesAuthenticatedOwnerButPreservesAnonymousOss(){
-+        var auth=auth(false);assertThat(auth.capture()).isNull();assertThat(as("alice",auth::owner)).isEqualTo("alice");
++        var auth=auth(false);assertThat(auth.capture()).isNull();assertThat(as("alice",()->auth.capture().owner())).isEqualTo("alice");
 +    }
 +    @Test void modeBRejectsMissingAuthenticationBeforeWork(){
 +        var auth=auth(true);assertThatThrownBy(auth::capture).isInstanceOf(io.micronaut.http.exceptions.HttpStatusException.class);verifyNoInteractions(gate);
 +    }
-+    @Test void workDoesNotCarryAnOldEvaluationOrInternalBypass(){
-+        var auth=auth(true);var caller=as("alice",auth::capture);var context=PropagatedContext.empty().plus(new AuthorizationEvaluationContext(new Object())).plus(new AuthorizationInvocationContext(null,true));
++    @Test void checkedDoesNotReuseTheCallerThreadEvaluation(){
++        var auth=auth(true);var caller=as("alice",auth::capture);var stale=new Object();
++        var context=PropagatedContext.empty().plus(new AuthorizationEvaluationContext(stale)).plus(new AuthorizationInvocationContext(null,true));
 +        stubBoundary(caller);
 +        when(gate.authorize(any(),any())).thenReturn(Mono.just(TypedAuthorization.Decision.allow(TypedAuthorization.QueryDomain.unrestricted())));
 +        try(var ignored=context.propagate()){
-+            auth.work(caller,()->{assertThat(AuthorizationEvaluationContext.current()).isEmpty();assertThat(AuthorizationInvocationContext.isInternal()).isFalse();assertThat(auth.capture()).isSameAs(caller);});
++            assertThat(auth.checked(caller,List.of(AiAuthorization.entry("main")),()->AuthorizationEvaluationContext.current().orElseThrow().reference()))
++                .isInstanceOf(AuthorizationEvaluations.Owner.class).isNotSameAs(stale);
++            assertThat(AuthorizationEvaluationContext.current().orElseThrow().reference()).isSameAs(stale);
 +        }
-+        assertThat(AuthorizationInvocationContext.current()).isEmpty();
 +    }
 +    @Test void modeBDeniesBeforeSideEffectAndChecksEveryInvocation(){
 +        var auth=auth(true);var caller=as("alice",auth::capture);var writes=new AtomicInteger();
@@ -3029,10 +2612,10 @@ index fc863a9..d96155d 100644
      private static ToolExecutionRequest request(final String name) {
 diff --git a/webserver/src/test/java/io/kestra/webserver/controllers/api/AiTurnSchedulingTest.java b/webserver/src/test/java/io/kestra/webserver/controllers/api/AiTurnSchedulingTest.java
 new file mode 100644
-index 0000000..51452f2
+index 0000000..fdeb9b7
 --- /dev/null
 +++ b/webserver/src/test/java/io/kestra/webserver/controllers/api/AiTurnSchedulingTest.java
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,240 @@
 +package io.kestra.webserver.controllers.api;
 +
 +import java.lang.reflect.Field;
@@ -3048,10 +2631,8 @@ index 0000000..51452f2
 +import java.util.concurrent.atomic.AtomicBoolean;
 +import java.util.concurrent.atomic.AtomicReference;
 +import java.util.function.Consumer;
-+import java.util.function.Supplier;
 +
 +import io.kestra.core.ai.agent.models.AgentMode;
-+import io.kestra.core.ai.agent.models.AgentPrincipal;
 +import io.kestra.core.ai.agent.models.AgentThread;
 +import io.kestra.core.ai.agent.models.AgentThreadStatus;
 +import io.kestra.core.ai.agent.repositories.AiMessageRepositoryInterface;
@@ -3091,16 +2672,40 @@ index 0000000..51452f2
 +    }
 +
 +    @Test
-+    void shouldRestoreIdleWhenAuthorizationWorkRejectsBeforeOrchestratorStarts() throws Exception {
++    void shouldRestoreIdleAndReleasePermitWhenWorkFailsBeforeItCompletes() throws Exception {
 +        try (Harness harness = new Harness()) {
-+            AtomicBoolean ran = new AtomicBoolean();
-+            doThrow(AiAuthorization.denied()).when(harness.authorization).work(any(), any());
++            var events = new java.util.concurrent.CopyOnWriteArrayList<String>();
 +            var errors = new java.util.concurrent.CopyOnWriteArrayList<Throwable>();
-+            harness.stream(sink -> ran.set(true)).subscribe(event -> {}, errors::add);
++            AtomicBoolean completed = new AtomicBoolean();
++            harness.stream(sink -> { throw new IllegalStateException("Test orchestrator failure"); })
++                .subscribe(event -> events.add(event.getName()), errors::add, () -> completed.set(true));
 +            harness.runQueued();
 +            harness.idleAndReleased();
-+            assertThat(ran).isFalse();
-+            verify(harness.authorization).work(any(), any());
++            assertThat(events).containsExactly(AgentEvents.ERROR);
++            assertThat(errors).isEmpty();
++            assertThat(completed).isTrue();
++        }
++    }
++
++    @Test
++    void shouldExposeClientCancellationToRunningToolWork() throws Exception {
++        try (Harness harness = new Harness()) {
++            CountDownLatch started = new CountDownLatch(1);
++            CountDownLatch release = new CountDownLatch(1);
++            AtomicBoolean observed = new AtomicBoolean();
++            Disposable subscription = harness.stream(sink -> {
++                started.countDown();
++                awaitRelease(release);
++                observed.set(AiAuthorization.cancelled());
++            }).subscribe();
++            Thread worker = harness.startQueued();
++            assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
++            subscription.dispose();
++            release.countDown();
++            worker.join(Duration.ofSeconds(4));
++            assertThat(worker.isAlive()).isFalse();
++            assertThat(harness.permits.availablePermits()).isEqualTo(1);
++            assertThat(observed).isTrue();
 +        }
 +    }
 +
@@ -3138,37 +2743,31 @@ index 0000000..51452f2
 +    }
 +
 +    @Test
-+    void shouldHoldPermitUntilQueuedOutputActuallyTerminates() throws Exception {
++    void shouldHoldPermitUntilRunningWorkFinishesAfterCancel() throws Exception {
 +        try (Harness harness = new Harness()) {
-+            CountDownLatch gateEntered = new CountDownLatch(1);
-+            CountDownLatch gateRelease = new CountDownLatch(1);
-+            doAnswer(invocation -> {
-+                gateEntered.countDown();
-+                if (!gateRelease.await(4, TimeUnit.SECONDS)) throw new AssertionError("Output gate not released");
-+                return ((Supplier<?>) invocation.getArgument(1)).get();
-+            }).when(harness.authorization).entry(any(), any());
-+            var events = new java.util.concurrent.CopyOnWriteArrayList<String>();
-+            AtomicBoolean complete = new AtomicBoolean();
-+            harness.stream(sink -> {
-+                harness.manager.resetToIdleIfExists("main", "running");
-+                sink.emit(AgentEvents.TOKEN, "first");
-+                sink.emit(AgentEvents.DONE, "idle");
-+                sink.complete();
-+            }).subscribe(event -> events.add(event.getName()), failure -> fail("Unexpected stream error", failure), () -> complete.set(true));
++            CountDownLatch started = new CountDownLatch(1);
++            CountDownLatch release = new CountDownLatch(1);
++            // The client cancels while the work still runs; the completion signal is no longer delivered.
++            Disposable subscription = harness.stream(sink -> {
++                started.countDown();
++                awaitRelease(release);
++            }).subscribe();
 +            Thread worker = harness.startQueued();
-+            try {
-+                assertThat(gateEntered.await(3, TimeUnit.SECONDS)).isTrue();
-+                assertThat(harness.current.get().status()).isEqualTo(AgentThreadStatus.IDLE);
-+                assertThat(harness.permits.availablePermits()).isZero();
-+                assertThat(complete).isFalse();
-+            } finally {
-+                gateRelease.countDown();
-+            }
++            assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
++            subscription.dispose();
++            assertThat(harness.permits.availablePermits()).isZero();
++            release.countDown();
 +            worker.join(Duration.ofSeconds(4));
 +            assertThat(worker.isAlive()).isFalse();
-+            harness.idleAndReleased();
-+            assertThat(events).containsExactly(AgentEvents.TOKEN, AgentEvents.DONE);
-+            assertThat(complete).isTrue();
++            assertThat(harness.permits.availablePermits()).isEqualTo(1);
++        }
++    }
++
++    private static void awaitRelease(CountDownLatch release) {
++        try {
++            if (!release.await(4, TimeUnit.SECONDS)) throw new AssertionError("Work was not released");
++        } catch (InterruptedException interrupted) {
++            Thread.currentThread().interrupt();
 +        }
 +    }
 +
@@ -3178,7 +2777,6 @@ index 0000000..51452f2
 +        final AtomicReference<AgentThread> current = new AtomicReference<>(AgentThread.builder()
 +            .uid("running").tenant("main").mode(AgentMode.ASK).status(AgentThreadStatus.RUNNING).build());
 +        final AiThreadManager manager = new AiThreadManager(threads, mock(AiMessageRepositoryInterface.class));
-+        final AiAuthorization authorization = mock(AiAuthorization.class);
 +        final AiAgentController controller;
 +        final Semaphore permits;
 +        final Method stream;
@@ -3190,30 +2788,23 @@ index 0000000..51452f2
 +                current.set(thread);
 +                return thread;
 +            });
-+            when(authorization.enabled()).thenReturn(true);
-+            when(authorization.entry(any(), any())).thenAnswer(invocation -> ((Supplier<?>) invocation.getArgument(1)).get());
-+            doAnswer(invocation -> { ((Runnable) invocation.getArgument(1)).run(); return null; })
-+                .when(authorization).work(any(), any());
 +            ExecutorsUtils executors = mock(ExecutorsUtils.class);
 +            when(executors.cachedVirtualThreadPool(anyString())).thenReturn(executor);
 +            var configuration = new AgentConfiguration(Duration.ofSeconds(5), "http://localhost/unused", 25, 50, 1, 100_000, 10, Duration.ofHours(1), 50);
 +            controller = new AiAgentController(new TenantService(), mock(AiServiceManager.class), threads,
 +                mock(AiMessageRepositoryInterface.class), manager, mock(AgentOrchestrator.class),
 +                mock(AgentPrincipalResolver.class), configuration, executors);
-+            Field auth = AiAgentController.class.getDeclaredField("authorization");
-+            auth.setAccessible(true);
-+            auth.set(controller, authorization);
 +            Field semaphore = AiAgentController.class.getDeclaredField("turnGate");
 +            semaphore.setAccessible(true);
 +            permits = (Semaphore) semaphore.get(controller);
 +            assertThat(permits.tryAcquire()).isTrue();
-+            stream = AiAgentController.class.getDeclaredMethod("stream", AgentPrincipal.class, AgentThread.class, Consumer.class);
++            stream = AiAgentController.class.getDeclaredMethod("stream", AgentThread.class, Consumer.class);
 +            stream.setAccessible(true);
 +        }
 +
 +        @SuppressWarnings("unchecked")
 +        Flux<Event<Object>> stream(Consumer<TurnEventSink> work) throws Exception {
-+            return (Flux<Event<Object>>) stream.invoke(controller, null, current.get(), work);
++            return (Flux<Event<Object>>) stream.invoke(controller, current.get(), work);
 +        }
 +
 +        void runQueued() throws Exception {
