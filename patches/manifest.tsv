@@ -1,5 +1,5 @@
 # patches/manifest.tsv — patch 总账（与 patches/*/*.patch 一一对应；check-patches.sh 强校验）
-# 当前源码 BASE：v2.0.13 / 61da533e0754fcdd6c69cc2ae598dc9e72a0ccfe；71个patch（0417扩展菜单与接口按认证开放、0416受限文件路径域适配，均未发布）。
+# 当前源码 BASE：v2.0.13 / 61da533e0754fcdd6c69cc2ae598dc9e72a0ccfe；71个patch。当前0383一致只读增量仅为候选；正式镜像以成功CI和推广为准。
 # 来源列的 v2.0.11 发布记录为历史；v2.0.13 须以最终提交自身成功 CI/推广报告核对，不继承旧绿色。
 # 0150–0190：owner/consent、MCP资源Bearer、能力门与MCP Authorizer SPI、OAuth-only、owner管理和DB限速。
 # 0200/0211：生产审计修复，client secret哈希与pending quota错误语义；交付以对应提交CI为准。
@@ -9,7 +9,7 @@
 0380	0380-oidc-account-lifecycle-v2.patch	core	ai-specs/kestra-plugin-rbac	同连接可信身份与账号删除事务参与者；V2安全拒绝/依赖故障分类与锁后复查	16	v2.0.11已发布：1d50c01 / CI45407070627；历史来源：历史基础已发布；新增普通授权明确依赖503候选，兼容与完整本地门及两模式真实cookie503镜像门通过；对应提交CI和新正式发布待验证	上游提供等价标准身份生命周期和借用连接公开机制
 0381	0381-oidc-initial-password-change.patch	core	ai-specs/kestra-plugin-rbac	宿主生成临时密码与生产首次受限改密；V2不编造空资料默认值	14	v2.0.11已发布：1d50c01 / CI45407070627；历史来源：64c4498基础已发布；新完整本地及两种首装空资料26项通过；消费须对应提交CI和正式镜像推广成功	上游提供等价临时凭据及首次改密完整流程
 0382	0382-oidc-client-credentials.patch	core	ai-specs/kestra-plugin-rbac	公开client凭据状态与轮换、受限confidential登记与维护CLI	10	v2.0.11已发布：1d50c01 / CI45407070627；历史来源：64c4498正式CI40523539018及推广通过；R20头3尾4；R25主控裁决，维护者可复核设计	上游提供等价凭据修订、脱敏提示及维护轮换
-0383	0383-oidc-resource-audience-v2.patch	core	ai-specs/kestra-plugin-rbac	V2资源audience允许空且不补clientId；精确登录与资源受众分离；借用复查的拒绝/故障分类	7	v2.0.11已发布：1d50c01 / CI45407070627；历史来源：历史基础已发布；新增普通授权明确依赖503候选，兼容与完整本地门及两模式真实cookie503镜像门通过；对应提交CI和新正式发布待验证	上游提供等价版本化资源投影及签发与在线受众分离机制
+0383	0383-oidc-resource-audience-v2.patch	core	ai-specs/kestra-plugin-rbac	V2资源audience允许空且不补clientId；精确登录与资源受众分离；借用复查的拒绝/故障分类；普通授权显式支持PostgreSQL一致只读事务	9	v2.0.11已发布：1d50c01 / CI45407070627；历史来源：历史基础已发布；新增普通授权明确依赖503候选，兼容与完整本地门及两模式真实cookie503镜像门通过；对应提交CI和新正式发布待验证；R2-H1一致只读增量已接收、未发布，锁后复查不变	上游提供等价版本化资源投影及签发与在线受众分离机制
 # reserved 行：patch文件列必须为 `-`，对应 docs/oss-ee-gap.md §4 登记簿。
 0384	0384-ui-sdk-shadow-navigation.patch	core	ai-specs/kestra-plugin-rbac	独立扩展四原生组件经公开helper的ShadowRoot隔离与规范query及异步导航守卫；不含业务UI	13	v2.0.11已发布：1d50c01 / CI45407070627；历史来源：正式ff707ddd父输入；2026-10-31入口C同根精确popup reference修复候选；13文件；原949/60保留，新增4总64；UI单元105（shadow31），完整本地与CI发布状态另核;2026-11-04失效401恢复候选，runtime仅注入回调，最终门待完成	上游提供等价ShadowRoot弹层与原生popper隔离及可拒绝异步导航契约
 # 归因基线：2026-10-07 审计（fork merge-base f6dbbb49 定制 diff 为唯一事实源；见 AGENTS.md §5.2）。

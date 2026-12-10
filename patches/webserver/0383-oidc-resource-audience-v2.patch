@@ -1,15 +1,15 @@
 # 需求: REQ-0383 R19版本化资源audience与登录audience分离，资源空集不补clientId
 # 消费扩展仓: ai-specs/kestra-plugin-rbac
 # 状态: core；消费须匹配成功CI与正式产物
-# 来源: v2.0.11上下文适配并保留上游行为；RFC6749、OIDC Core 1.0、RFC8707；保留已发布V1语义与V2独立探针；本次仅重分配既有授权helper与投影边界
-# 触达上游文件: 7 个
+# 来源: v2.0.11上下文适配并保留上游行为；RFC6749、OIDC Core 1.0、RFC8707；保留已发布V1语义与V2独立探针；R2-H1 增加普通授权 opt-in 一致只读事务
+# 触达上游文件: 9 个
 # 移除条件: 上游提供等价版本化资源投影及签发与在线受众分离机制
 diff --git a/webserver/src/main/java/io/kestra/webserver/oidc/ApplicationGroupProtocolProjectionV2.java b/webserver/src/main/java/io/kestra/webserver/oidc/ApplicationGroupProtocolProjectionV2.java
 new file mode 100644
-index 0000000..8a359c0
+index 0000000..0a44114
 --- /dev/null
 +++ b/webserver/src/main/java/io/kestra/webserver/oidc/ApplicationGroupProtocolProjectionV2.java
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,65 @@
 +package io.kestra.webserver.oidc;
 +
 +import java.sql.Connection;
@@ -22,6 +22,10 @@ index 0000000..8a359c0
 +
 +public interface ApplicationGroupProtocolProjectionV2 extends ApplicationGroupProtocolProjectionV1 {
 +    int CONTRACT_VERSION = 2;
++
++    /** Opt in to a borrowed PostgreSQL read-only REPEATABLE READ transaction for authorization reads.
++     * The provider must use this connection for its entire projection without writes or locks. */
++    default boolean supportsReadOnlyAuthorizationSnapshot() { return false; }
 +
 +    Result currentResources(Connection connection, Request request) throws SQLException;
 +
@@ -71,6 +75,39 @@ index 0000000..8a359c0
 +        }
 +    }
 +}
+diff --git a/webserver/src/main/java/io/kestra/webserver/oidc/OidcProtocolState.java b/webserver/src/main/java/io/kestra/webserver/oidc/OidcProtocolState.java
+index c959ce8..fb9a058 100644
+--- a/webserver/src/main/java/io/kestra/webserver/oidc/OidcProtocolState.java
++++ b/webserver/src/main/java/io/kestra/webserver/oidc/OidcProtocolState.java
+@@ -74,6 +74,7 @@ public final class OidcProtocolState implements OidcProtocolStateV1 {
+     }
+
+     @Override public Optional<PendingClient> pendingClient(Connection connection,String issuer,String clientId)throws SQLException {
++        transaction(connection);
+         target(connection,issuer,clientId);
+         try(var statement=prepare(connection,"SELECT scopes FROM oidc_client WHERE client_id=? AND active AND client_kind='pending' AND pending_expires_at>now()")) {
+             statement.setString(1,clientId);
+@@ -94,6 +95,7 @@ public final class OidcProtocolState implements OidcProtocolStateV1 {
+     }
+
+     @Override public Installation verifyInstallation(Connection connection,String issuer,String suppliedInstallationId)throws SQLException {
++        transaction(connection);
+         target(connection,issuer,suppliedInstallationId);
+         if(configuredLoginClientId==null)throw new IllegalStateException("Configured login client unavailable");
+         var installationId=receipt.read().orElseThrow(()->new IllegalStateException("Installation receipt unavailable"));
+@@ -109,7 +111,11 @@ public final class OidcProtocolState implements OidcProtocolStateV1 {
+
+     private void target(Connection connection,String requestedIssuer,String id)throws SQLException {
+         if(!issuer.equals(requestedIssuer))throw new IllegalArgumentException("Issuer mismatch");
+-        OidcProtocolValues.opaque(id);transaction(connection);
++        OidcProtocolValues.opaque(id);
++        if(!connection.getAutoCommit() && connection.isReadOnly()
++            && connection.getTransactionIsolation()==Connection.TRANSACTION_REPEATABLE_READ
++            && "PostgreSQL".equals(connection.getMetaData().getDatabaseProductName()))return;
++        transaction(connection);
+     }
+
+     private static void transaction(Connection connection)throws SQLException {
 diff --git a/webserver/src/main/java/io/kestra/webserver/oidc/services/OidcApplicationGroupProjection.java b/webserver/src/main/java/io/kestra/webserver/oidc/services/OidcApplicationGroupProjection.java
 new file mode 100644
 index 0000000..bf151cb
@@ -123,10 +160,10 @@ index 0000000..bf151cb
 +    }
 +}
 diff --git a/webserver/src/main/java/io/kestra/webserver/oidc/services/OidcTrustedIdentity.java b/webserver/src/main/java/io/kestra/webserver/oidc/services/OidcTrustedIdentity.java
-index 3d9ce96..c19be9b 100644
+index 3d9ce96..5779d08 100644
 --- a/webserver/src/main/java/io/kestra/webserver/oidc/services/OidcTrustedIdentity.java
 +++ b/webserver/src/main/java/io/kestra/webserver/oidc/services/OidcTrustedIdentity.java
-@@ -63,6 +63,32 @@ public final class OidcTrustedIdentity implements TrustedIdentityV2 {
+@@ -63,6 +63,41 @@ public final class OidcTrustedIdentity implements TrustedIdentityV2 {
          catch(RuntimeException failure){throw denied();}
      }
 
@@ -140,9 +177,18 @@ index 3d9ce96..c19be9b 100644
 +    private Identity validateForAuthorization(Authentication authentication) {
 +        if(!projections.isUnique())throw denied();
 +        try(var connection=source.getConnection()) {
-+            connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);connection.setAutoCommit(false);
++            var projection=projections.get();
++            boolean snapshot=projection instanceof io.kestra.webserver.oidc.ApplicationGroupProtocolProjectionV2 v2
++                && v2.supportsReadOnlyAuthorizationSnapshot();
++            if(snapshot) {
++                if(!"PostgreSQL".equals(connection.getMetaData().getDatabaseProductName()))
++                    throw new io.kestra.webserver.rbac.AuthorizationUnavailableException();
++                connection.setReadOnly(true);
++            }
++            connection.setTransactionIsolation(snapshot?Connection.TRANSACTION_REPEATABLE_READ:Connection.TRANSACTION_READ_COMMITTED);
++            connection.setAutoCommit(false);
 +            try {
-+                protocol.lockSecurityState(connection);
++                if(!snapshot)protocol.lockSecurityState(connection);
 +                var identity=validateCurrent(authentication,connection,true,true);
 +                connection.commit();return identity;
 +            } catch(SQLException|RuntimeException failure) {
@@ -159,7 +205,7 @@ index 3d9ce96..c19be9b 100644
      public void validateSession(Authentication authentication) {
          if(authentication!=null && authentication.getAttributes().containsKey(CLAIM)) {validate(authentication);return;}
          if(authentication==null || !configuration.getIssuer().equals(authentication.getAttributes().get("iss")))throw denied();
-@@ -82,8 +108,12 @@ public final class OidcTrustedIdentity implements TrustedIdentityV2 {
+@@ -82,8 +117,12 @@ public final class OidcTrustedIdentity implements TrustedIdentityV2 {
                  if(projections.isPresent()) {
                      if(!projections.isUnique())throw denied();
                      var target=new ApplicationGroupProtocolProjectionV1.Request(configuration.getIssuer(),"main",clientId,authentication.getName(),null);
@@ -174,7 +220,7 @@ index 3d9ce96..c19be9b 100644
                  }
                  connection.commit();
              }catch(SQLException|RuntimeException failure) {
-@@ -107,43 +137,85 @@ public final class OidcTrustedIdentity implements TrustedIdentityV2 {
+@@ -107,43 +146,85 @@ public final class OidcTrustedIdentity implements TrustedIdentityV2 {
      }
 
      private Identity validateCurrent(Authentication authentication,Connection connection,boolean borrowed)throws SQLException {
@@ -349,6 +395,107 @@ index 0000000..214172c
 +    }
 +
 +    record Consumer(io.micronaut.context.BeanProvider<ApplicationGroupProtocolProjectionV1> providers) {}
++}
+diff --git a/webserver/src/test/java/io/kestra/webserver/oidc/AuthorizationReadSnapshotPostgresTest.java b/webserver/src/test/java/io/kestra/webserver/oidc/AuthorizationReadSnapshotPostgresTest.java
+new file mode 100644
+index 0000000..16abddc
+--- /dev/null
++++ b/webserver/src/test/java/io/kestra/webserver/oidc/AuthorizationReadSnapshotPostgresTest.java
+@@ -0,0 +1,95 @@
++package io.kestra.webserver.oidc;
++
++import io.kestra.webserver.oidc.services.OidcTrustedIdentity;
++import io.kestra.webserver.rbac.AuthorizationUnavailableException;
++import io.micronaut.context.BeanProvider;
++import io.micronaut.security.authentication.Authentication;
++import java.sql.Connection;
++import java.sql.SQLException;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++import java.util.Set;
++import java.util.concurrent.Executors;
++import java.util.concurrent.TimeUnit;
++import org.junit.jupiter.api.Test;
++import static org.junit.jupiter.api.Assertions.*;
++import static org.mockito.Mockito.*;
++
++class AuthorizationReadSnapshotPostgresTest extends OidcPostgresTestBase {
++    private static final String ISSUER="https://issuer.example";
++
++    @Test void optedInReaderDoesNotWaitForWriterAndNextReadSeesCommittedRevocation()throws Exception {
++        try(var fixture=new OidcAccountLifecycleGuardPostgresTest.Fixture();
++            var worker=Executors.newSingleThreadExecutor();var writer=fixture.source.getConnection()) {
++            var identity=identity(fixture,true,false);
++            identity.validateSession(authentication());
++            writer.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
++            writer.setAutoCommit(false);
++            fixture.protocol.lockSecurityState(writer);
++            try {
++                try(var update=writer.prepareStatement("UPDATE oidc_user SET authentication_version=authentication_version+1 WHERE username=?")) {
++                    update.setString(1,"first");assertEquals(1,update.executeUpdate());
++                }
++                worker.submit(()->identity.validateSession(authentication())).get(4,TimeUnit.SECONDS);
++                writer.commit();
++            } finally {writer.rollback();}
++            assertThrows(IllegalStateException.class,()->identity.validateSession(authentication()));
++        }
++    }
++
++    @Test void readOnlyProtocolReadsKeepOneVersionAndDoNotEnableWriteOperations()throws Exception {
++        try(var fixture=new OidcAccountLifecycleGuardPostgresTest.Fixture();var reader=fixture.source.getConnection()) {
++            reader.setReadOnly(true);
++            reader.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
++            reader.setAutoCommit(false);
++            long before=fixture.protocol.account(reader,ISSUER,"first").orElseThrow().authenticationVersion();
++            assertTrue(fixture.protocol.client(reader,ISSUER,"ui").orElseThrow().active());
++            try(var writer=fixture.source.getConnection()) {
++                writer.setAutoCommit(false);
++                fixture.protocol.lockSecurityState(writer);
++                try(var statement=writer.createStatement()) {
++                    assertEquals(1,statement.executeUpdate("UPDATE oidc_user SET authentication_version=authentication_version+1 WHERE username='first'"));
++                }
++                writer.commit();
++            }
++            assertEquals(before,fixture.protocol.account(reader,ISSUER,"first").orElseThrow().authenticationVersion());
++            assertThrows(IllegalStateException.class,()->fixture.protocol.lockSecurityState(reader));
++            assertThrows(IllegalStateException.class,()->fixture.protocol.pendingClient(reader,ISSUER,"ui"));
++            assertThrows(IllegalArgumentException.class,()->fixture.protocol.account(reader,"https://other.example","first"));
++            reader.rollback();
++            assertEquals(before+1,fixture.protocol.account(reader,ISSUER,"first").orElseThrow().authenticationVersion());
++            reader.rollback();
++        }
++    }
++
++    @Test void legacyProviderRetainsWritableReadCommittedAndSnapshotFailureDoesNotFallBack()throws Exception {
++        try(var fixture=new OidcAccountLifecycleGuardPostgresTest.Fixture()) {
++            identity(fixture,false,false).validateSession(authentication());
++            assertThrows(AuthorizationUnavailableException.class,()->identity(fixture,true,true).validateSession(authentication()));
++        }
++    }
++
++    @SuppressWarnings("unchecked")
++    private static OidcTrustedIdentity identity(OidcAccountLifecycleGuardPostgresTest.Fixture fixture,boolean readOnly,boolean fail) {
++        var provider=mock(BeanProvider.class);
++        ApplicationGroupProtocolProjectionV2 projection=new ApplicationGroupProtocolProjectionV2() {
++            @Override public boolean supportsReadOnlyAuthorizationSnapshot(){return readOnly;}
++            @Override public Result currentResources(Connection connection,Request target)throws SQLException {
++                assertEquals(readOnly,connection.isReadOnly());assertFalse(connection.getAutoCommit());
++                assertEquals(readOnly?Connection.TRANSACTION_REPEATABLE_READ:Connection.TRANSACTION_READ_COMMITTED,connection.getTransactionIsolation());
++                if(fail)throw new SQLException("test projection failure");
++                return new Result(2,true,Optional.of(new Projection("group","main",ISSUER,"ui","first",true,true,1,2,
++                    Set.of(),List.of(new Scope("manage","Manage","")),Set.of("manage"),Set.of("manage"))));
++            }
++        };
++        when(provider.isUnique()).thenReturn(true);when(provider.get()).thenReturn(projection);
++        return new OidcTrustedIdentity(provider,fixture.protocol,fixture.configuration,fixture.source);
++    }
++
++    private static Authentication authentication() {
++        return Authentication.build("first",List.of(),Map.of("iss",ISSUER,"aud",Set.of("ui"),"authentication_version",0L,
++            OidcTrustedIdentity.CLAIM,Map.of("application_group_id","group","client_id","ui","authorization_version",2L,
++                "audience_contract_version",2L,"application_group_scopes",Set.of("manage"),"protocol_scopes",Set.of("openid"))));
++    }
 +}
 diff --git a/webserver/src/test/java/io/kestra/webserver/oidc/OidcResourceAudienceFixture.java b/webserver/src/test/java/io/kestra/webserver/oidc/OidcResourceAudienceFixture.java
 new file mode 100644

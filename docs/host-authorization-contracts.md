@@ -91,6 +91,16 @@ scope；预览不创建 token 或授权码。所有权确认后，绑定与签�
 
 当前源码、验证范围和发布限制见 `r-oidc-server.md` 的职责纠正及只读接线记录。
 
+### 普通授权的一致只读快照（REQ-0383 只读增量，已接收、未发布）
+
+消费方为 `kestra-plugin-rbac`。核对正式 `31b4a78` 宿主和 PostgreSQL 时，单个安全写事务持锁即可让普通可信身份和策略读取的两个独立检查都超时；直接向已发布 `account/client` 传入只读 `REPEATABLE_READ` 连接时，宿主拒绝该事务模式。现有授权 SPI 能复用同一次评估，但不能解除这两处快照开启与写锁的竞争。不能以插件私有 SQL 查询宿主表或把 `READ_COMMITTED` 多次查询当作一致快照。
+
+接收范围：`ApplicationGroupProtocolProjectionV2.supportsReadOnlyAuthorizationSnapshot()` 默认 `false`。只有主动声明支持的唯一 V2 provider，宿主才在普通授权及携组身份的会话校验中用 PostgreSQL 只读 `REPEATABLE_READ` 事务读取标准账号、client 与扩展投影，不获取写侧安全锁。`OidcProtocolStateV1.account/client` 接受该读事务；pending 查询、安装核对、借用写连接、签发与生命周期变更不改变。旧 provider 保留原路径。不支持的数据库、SQL 或投影故障不得降级允许；已撤销身份继续拒绝，不改 503 的依赖故障分类。
+
+宿主管理自身连接，不缓存授权快照；扩展使用收到的连接完成投影，不在其中写入或开第二个连接。扩展自行开启策略快照时必须用一次一致读，并重新核对当前账号版本、组 epoch、client 和 scope。已开始的读可见写提交前的状态；在写提交后开始的新读必须看见撤权。已获准副作用不承诺撤回；真正的生命周期写入保持原锁序及锁后复查。
+
+宿主独立验证旧 provider、只读 opt-in、持写锁时普通读不等待、写提交后重新读被拒绝及事务故障失败关闭。根仓在两仓分别发布后验证生产登录、普通读、撤权后新请求、管理写和拒绝无副作用。不得用本节候选契约作为正式插件输入。
+
 ### ID 查询域的首版适配范围
 
 | 消费入口 | 受限 resource ID |
