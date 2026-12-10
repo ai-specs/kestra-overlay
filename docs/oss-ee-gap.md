@@ -178,7 +178,7 @@ helper的有条件支持声明与内置README一致；helper/runtime未改。新
 | REQ-0381 | 宿主临时密码及受限首次改密生产流程 | 64c4498正式CI及两种首装强改密码镜像门通过 |
 | REQ-0382 | client 凭据状态/轮换、登录 client 维护 CLI、普通 confidential 维护登记 | 64c4498正式CI、真实CLI/PG/HTTP及镜像门通过 |
 | REQ-0383 | V2 资源 audience 可为空且与登录 audience 分离；V1 语义不变 | 64c4498正式CI与推广通过；V1语义保留，旧凭据不扩权 |
-| REQ-0383 只读增量 | V2 投影可声明普通授权使用一致只读事务，写侧锁序不变 | R2-H1 红例确认现有公开事务模式不够；已接收、未发布，见宿主授权契约 |
+| REQ-0383 只读增量 | V2 投影可声明普通授权使用一致只读事务，写侧锁序不变 | R2-H1 提案已接收；361a2d6 / CI 48548433303 已发布，见宿主授权契约 |
 
 0383 的最小机制属于 S6/S8 与 R-OIDC-SERVER，不接收组业务模型。V2 的资源空集不补
 clientId、不表示全域；ID/UI 与无 resource 标准 access 保持精确 clientId，有 resource

@@ -89,8 +89,8 @@ classpath 注册表登记 `kestra-rbac-authorizer` 与 `kestra-amis-apps`；前�
 ## 上游 v2.0.13 升级与发布入口
 
 当前 [BASE](patches/BASE) 为 `v2.0.13` / `61da533e0754fcdd6c69cc2ae598dc9e72a0ccfe`。
-本次核对的正式宿主为 `31b4a788e315ae9e95d9cfd0c1a8f7b2c05a9f56`，
-[CI 48484703872](https://github.com/ai-specs/kestra-overlay/actions/runs/48484703872) 五个作业成功，
+本次核对的正式宿主为 `361a2d641cffa6444b9de8f32f7826b00bdec2e8`，
+[CI 48548433303](https://github.com/ai-specs/kestra-overlay/actions/runs/48548433303) 五个作业成功，
 镜像已推广。精确 digest、核对方式与限制见[正式宿主证据](docs/host-release-status.md)。
 该运行不称为此后的最新 CI。实际为 71 个 patch；本提交按维护者裁决收窄 0399，
 移除 AI 会话循环内的 RBAC 改造，见 [AI 范围裁决](docs/ai-scope-and-tool-authorization.md)。
