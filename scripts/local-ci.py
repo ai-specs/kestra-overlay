@@ -1,6 +1,7 @@
 """Run only reviewed source checks with act; never execute publication jobs."""
 import hashlib
 import os
+import shlex
 from pathlib import Path
 import subprocess as sp
 import tempfile
@@ -32,6 +33,9 @@ for step in job["steps"]:
         if step["uses"] not in ['actions/checkout@v5']:
             raise SystemExit("Unreviewed action: " + step["uses"])
         continue
+    work = checkout / step.pop("working-directory", ".")
+    step["run"] = (f"export GITHUB_WORKSPACE={shlex.quote(str(checkout))}\n"
+                   f"cd {shlex.quote(str(work))}\n" + step["run"])
     steps.append(step)
 job["steps"] = steps
 job["runs-on"] = "local-host"
