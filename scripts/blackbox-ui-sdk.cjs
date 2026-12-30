@@ -128,8 +128,15 @@ async function main() {
                 await shardDiagnostics.attach();
                 const shardFailures = failures + ".shard-" + index;
                 const slice = {offset, count: Math.min(perShard, 156 - offset)};
+                // Each shard persists to its own file: concurrent writers must
+                // never interleave inside one report artifact.
+                const shardOutput = output + ".shard-" + index;
+                const persistShard = async value => {
+                    await fs.writeFile(shardOutput + ".tmp", JSON.stringify({...value, shard: index}));
+                    await fs.rename(shardOutput + ".tmp", shardOutput);
+                };
                 const shardReport = await runSdkBrowserMatrix(createAdapter(page, shardDiagnostics, shardFailures), base,
-                    {expectedBuildId: build.buildId, timeoutMs: 15000, configurationSlice: slice}, value => persist({...value, shard: index}));
+                    {expectedBuildId: build.buildId, timeoutMs: 15000, configurationSlice: slice}, persistShard);
                 return {shardReport, shardDiagnostics, slice};
             }));
             const rows = [];
