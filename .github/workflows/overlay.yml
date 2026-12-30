@@ -290,6 +290,7 @@ jobs:
         env:
           UI_SDK_PROBE_DIR: ${{ github.workspace }}/.work/host-ui-sdk-tree/sdk-probe/dist
           UI_SDK_BROWSER_REPORT: ${{ github.workspace }}/.work/ui-sdk-browser.json
+          UI_SDK_SHARDS: '3'
           UI_SDK_BROWSER_FAILURES: ${{ github.workspace }}/.work/ui-sdk-browser-failures
           CANDIDATE_IMAGE: ${{ needs.build-push.outputs.image }}
           NODE_PATH: ${{ runner.temp }}/sdk-browser/node_modules

@@ -94,20 +94,65 @@ async function main() {
     try {
         const {chromium} = require("playwright");
         browser = await chromium.launch({headless: true});
-        const context = await browser.newContext();
-        const page = await context.newPage();
-        diagnostics = createDiagnostics(await context.newCDPSession(page));
-        await diagnostics.attach();
         const {runSdkBrowserMatrix} = await import(pathToFileURL(modulePath).href);
-        const report = await runSdkBrowserMatrix(createAdapter(page, diagnostics, failures), `http://127.0.0.1:${server.address().port}`, {expectedBuildId: build.buildId, timeoutMs: 15000}, persist);
-        for (const [filename, expected] of Object.entries(sourceSha256))
-            if (createHash("sha256").update(await fs.readFile(filename)).digest("hex") !== expected) throw new Error("Browser input changed during execution: " + filename);
-        validateReport(report);
-        const finalDiagnostics = await diagnostics.snapshot();
-        if (finalDiagnostics.events.some(event => ["console-error", "page-error", "http-error", "request-failed", "diagnostic-integrity-error"].includes(event.kind)))
-            throw new Error("SDK browser recorded source-associated diagnostic errors");
-        await persist({...report, driverPassed: true, playwrightVersion: require("playwright/package.json").version, browserVersion: browser.version()});
-        console.log("SDK BROWSER MATRIX GREEN:949/949; buildId=" + build.buildId);
+        // Sharded matrix execution: 156 independent configurations may run in
+        // parallel browser contexts. Each shard owns its own page, CDP
+        // diagnostics and failure captures; the aggregate must still total
+        // 949 passing rows and zero diagnostic errors.
+        const shards = Math.max(1, Number.parseInt(process.env.UI_SDK_SHARDS ?? "1", 10) || 1);
+        assert(shards >= 1 && shards <= 6, "UI_SDK_SHARDS must stay between 1 and 6");
+        const base = `http://127.0.0.1:${server.address().port}`;
+        if (shards === 1) {
+            const context = await browser.newContext();
+            const page = await context.newPage();
+            diagnostics = createDiagnostics(await context.newCDPSession(page));
+            await diagnostics.attach();
+            const report = await runSdkBrowserMatrix(createAdapter(page, diagnostics, failures), base, {expectedBuildId: build.buildId, timeoutMs: 15000}, persist);
+            for (const [filename, expected] of Object.entries(sourceSha256))
+                if (createHash("sha256").update(await fs.readFile(filename)).digest("hex") !== expected) throw new Error("Browser input changed during execution: " + filename);
+            validateReport(report);
+            const finalDiagnostics = await diagnostics.snapshot();
+            if (finalDiagnostics.events.some(event => ["console-error", "page-error", "http-error", "request-failed", "diagnostic-integrity-error"].includes(event.kind)))
+                throw new Error("SDK browser recorded source-associated diagnostic errors");
+            await persist({...report, driverPassed: true, playwrightVersion: require("playwright/package.json").version, browserVersion: browser.version()});
+            console.log("SDK BROWSER MATRIX GREEN:949/949; buildId=" + build.buildId);
+        } else {
+            const perShard = Math.ceil(156 / shards);
+            const reports = await Promise.all(Array.from({length: shards}, async (_, index) => {
+                const offset = index * perShard;
+                if (offset >= 156) return null;
+                const context = await browser.newContext();
+                const page = await context.newPage();
+                const shardDiagnostics = createDiagnostics(await context.newCDPSession(page));
+                await shardDiagnostics.attach();
+                const shardFailures = failures + ".shard-" + index;
+                const slice = {offset, count: Math.min(perShard, 156 - offset)};
+                const shardReport = await runSdkBrowserMatrix(createAdapter(page, shardDiagnostics, shardFailures), base,
+                    {expectedBuildId: build.buildId, timeoutMs: 15000, configurationSlice: slice}, value => persist({...value, shard: index}));
+                return {shardReport, shardDiagnostics, slice};
+            }));
+            const rows = [];
+            let diagnosticEvents = 0;
+            for (const entry of reports) {
+                if (!entry) continue;
+                if (!entry.shardReport.completed || !entry.shardReport.passedGate) throw new Error("SDK browser shard " + JSON.stringify(entry.slice) + " did not pass");
+                rows.push(...entry.shardReport.rows);
+                const snapshot = await entry.shardDiagnostics.snapshot();
+                diagnosticEvents += snapshot.events.filter(event => ["console-error", "page-error", "http-error", "request-failed", "diagnostic-integrity-error"].includes(event.kind)).length;
+                entry.shardDiagnostics = null;
+            }
+            const aggregate = {candidateOnly: true, completed: rows.length === 949 && rows.every(row => row.status === "passed"),
+                expectedConfigurations: 156, expectedRows: 949, rows, failures: rows.filter(row => row.status === "failed").length,
+                passed: rows.filter(row => row.status === "passed").length, running: 0, notRun: 949 - rows.length,
+                diagnosticEventCount: diagnosticEvents, sharded: shards,
+                slices: reports.filter(Boolean).map(entry => entry.slice), startedAt: new Date().toISOString()};
+            for (const [filename, expected] of Object.entries(sourceSha256))
+                if (createHash("sha256").update(await fs.readFile(filename)).digest("hex") !== expected) throw new Error("Browser input changed during execution: " + filename);
+            validateReport(aggregate);
+            if (diagnosticEvents > 0) throw new Error("SDK browser recorded source-associated diagnostic errors across shards");
+            await persist({...aggregate, passedGate: true, driverPassed: true, playwrightVersion: require("playwright/package.json").version, browserVersion: browser.version()});
+            console.log("SDK BROWSER MATRIX GREEN:949/949; shards=" + shards + "; buildId=" + build.buildId);
+        }
     } catch (error) {
         await persist({...lastReport, matrixPassedGate: lastReport.passedGate, passedGate: false, driverPassed: false, driverFailure: String(error?.stack ?? error)});
         throw error;

@@ -64,8 +64,19 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
     assert(typeof record === "function", "A persistent record(report) callback is required");
     for (const name of ["goto", "reload", "click", "fill", "press", "focus", "selectOption", "evaluate", "setViewport", "setColorScheme"]) assert(typeof page?.[name] === "function", "Existing common browser adapter missing " + name);
     const behaviorNames = ["canonical-query-refresh", "host-menu-dirty", "keyboard-host-dirty", "history-back-forward-dirty", "concurrent-navigation", "save-confinement", "focus-tab-loop", "maximize-reset", "focus-fallback", "dispose-pending-dirty", "dispose-uncooperative-guard", "public-safety-abort", "unmount-open-popup"];
-    const expectedRows = themes.length * locales.length * widths.length * 6 + behaviorNames.length;
-    const report = {candidateOnly: true, completed: false, expectedConfigurations: 156, expectedRows, rows: [], failures: 0, passed: 0, running: 0, notRun: expectedRows, diagnosticEventCount: 0, startedAt: new Date().toISOString()};
+    const configurations = [];
+    for (const theme of themes) for (const locale of locales) for (const width of widths) configurations.push({theme, locale, width});
+    assert(configurations.length === 156, "Configuration flattening drifted from the published 156");
+    // Sharded execution: configurations are fully independent (each one sets
+    // up its own page state), so a driver may run disjoint slices in parallel
+    // contexts. Behavior rows belong to the slice containing offset 0.
+    const slice = options.configurationSlice;
+    const sliced = slice ? configurations.slice(slice.offset, slice.offset + slice.count) : configurations;
+    const includeBehavior = !slice || slice.offset === 0;
+    const expectedRows = sliced.length * 6 + (includeBehavior ? behaviorNames.length : 0);
+    const report = {candidateOnly: true, completed: false, expectedConfigurations: 156,
+        ...(slice ? {sharded: true, slice: {offset: slice.offset, count: slice.count, totalConfigurations: configurations.length}} : {}),
+        expectedRows, rows: [], failures: 0, passed: 0, running: 0, notRun: expectedRows, diagnosticEventCount: 0, startedAt: new Date().toISOString()};
     const snapshot = () => page.evaluate(readFrame);
     const persist = () => record(JSON.parse(JSON.stringify(report)));
     const until = async (predicate, message) => {
@@ -169,7 +180,10 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
     const inline = value => page.fill('input[data-probe="inline-draft"]', value);
     await persist();
     const baseCase = async (name, task) => run("behavior/" + name, null, async () => {await setup(); return task();});
-    await baseCase("canonical-query-refresh", async () => {
+    // Behavior rows run only in the offset-0 slice; other slices skip the
+    // whole behavior section and their expectedRows already exclude it.
+    const behaviorCase = async (name, task) => {if (!includeBehavior) return; await baseCase(name, task);};
+    await behaviorCase("canonical-query-refresh", async () => {
         const requested = "items?key=a&key=b&flag&empty=&opaque=a%2Fb%23c";
         const expectedCanonical = "items?key=a&key=b&flag&empty=&opaque=a/b%23c";
         const frame = await navigate(requested, expectedCanonical);
@@ -179,7 +193,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         assert(JSON.stringify(refreshed.query) === JSON.stringify({key: ["a", "b"], flag: null, empty: "", opaque: "a/b#c"}), "Refreshed query values changed");
         return {frame, refreshed};
     });
-    await baseCase("host-menu-dirty", async () => {
+    await behaviorCase("host-menu-dirty", async () => {
         await inline("menu-draft");
         const original = await snapshot();
         await page.click('[data-host="leave"]');
@@ -192,7 +206,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         const accepted = await until(value => value.disposed && value.href === "/outside" && value.shadowNodes === 0, "Accepted host leave did not dispose");
         return {original, canceled, accepted};
     });
-    await baseCase("keyboard-host-dirty", async () => {
+    await behaviorCase("keyboard-host-dirty", async () => {
         await open(0);
         await page.fill('.kel-drawer.open input[data-probe="draft"]', "shortcut-draft");
         await pressDraft("Alt+h");
@@ -201,7 +215,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         assert(frame.draft === "shortcut-draft" && frame.opened === 0 && frame.href === "/sdk/items", "Host shortcut cancel lost state");
         return frame;
     });
-    await baseCase("history-back-forward-dirty", async () => {
+    await behaviorCase("history-back-forward-dirty", async () => {
         await navigate("first?key=one");
         await navigate("second?key=two");
         await inline("history-draft");
@@ -226,7 +240,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         const accepted = await until(value => value.fullPath === "second?key=two" && value.href === "/sdk/second?key=two", "Accepted Forward failed");
         return {backCanceled, forwardCanceled, accepted};
     });
-    await baseCase("concurrent-navigation", async () => {
+    await behaviorCase("concurrent-navigation", async () => {
         await inline("concurrent-draft");
         await page.evaluate(() => {window.sdkFirstNavigation = window.sdkProbe.navigate("pending").then(() => "allowed", () => "rejected");});
         await until(value => value.confirmation && value.dialog, "Pending guard missing");
@@ -238,7 +252,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         const frame = await until(value => value.href === "/sdk/items" && value.draft === "concurrent-draft", "Concurrent navigation changed the page");
         return {first, second, frame};
     });
-    await baseCase("save-confinement", async () => {
+    await behaviorCase("save-confinement", async () => {
         await navigate("before-save");
         await navigate("save");
         await open(1);
@@ -255,7 +269,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         const saved = await until(value => !value.saving && value.saved === "saved-browser-value" && value.opened === null && value.focus === "open-1", "Save did not commit once and restore focus");
         return {confined, saved};
     });
-    await baseCase("focus-tab-loop", async () => {
+    await behaviorCase("focus-tab-loop", async () => {
         await open(0);
         await page.focus('.kel-drawer.open [data-probe="save"]');
         await page.press('.kel-drawer.open [data-probe="save"]', "Tab");
@@ -266,7 +280,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         assert(last.focusedIndex === last.controlCount - 1, "Shift+Tab escaped the first control");
         return {first, last};
     });
-    await baseCase("maximize-reset", async () => {
+    await behaviorCase("maximize-reset", async () => {
         const original = await open(0);
         await page.click('.kel-drawer.open .kel-drawer__header .kel-button');
         const maximized = await until(value => value.drawer?.maximized && Math.abs(value.drawer.rect.width - value.viewport.width * 0.99) <= 3, "Drawer did not reach the pinned native 99% fullscreen width");
@@ -275,7 +289,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         assert(!reopened.drawer.maximized && Math.abs(reopened.drawer.rect.width - original.drawer.rect.width) < 3, "Reopened drawer retained maximized state");
         return {original, maximized, reopened};
     });
-    await baseCase("focus-fallback", async () => {
+    await behaviorCase("focus-fallback", async () => {
         await page.evaluate(() => {
             window.sdkOriginalTrigger = document.querySelector('#extension').shadowRoot.querySelector('[data-probe="open-0"]');
             if (!window.sdkOriginalTrigger?.isConnected) throw new Error("Original fallback-test trigger is unavailable");
@@ -288,7 +302,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         await page.click('.kel-drawer.open [data-probe="cancel"]');
         return {triggerIdentity, frame: await until(value => value.opened === null && value.focus === "title", "Removed trigger did not restore fallback focus")};
     });
-    await baseCase("dispose-pending-dirty", async () => {
+    await behaviorCase("dispose-pending-dirty", async () => {
         await inline("abort-draft");
         await page.evaluate(() => {window.sdkPendingNavigation = window.sdkProbe.navigate("pending").then(() => "allowed", () => "rejected");});
         await until(value => value.confirmation && value.dialog, "Pending dirty guard missing");
@@ -298,7 +312,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         const frame = await until(value => value.disposed && value.shadowNodes === 0, "Safety disposal left live nodes");
         return {result, frame};
     });
-    await baseCase("dispose-uncooperative-guard", async () => {
+    await behaviorCase("dispose-uncooperative-guard", async () => {
         await page.evaluate(() => window.sdkProbe.configure({hangGuard: true}));
         await page.evaluate(() => {window.sdkPendingNavigation = window.sdkProbe.navigate("never").then(() => "allowed", () => "rejected");});
         await until(value => value.guardCalls > 0, "Uncooperative guard never started");
@@ -307,7 +321,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         assert(result === "rejected", "Uncooperative extension blocked abort");
         return {result, frame: await snapshot()};
     });
-    await baseCase("public-safety-abort", async () => {
+    await behaviorCase("public-safety-abort", async () => {
         await page.evaluate(() => window.sdkProbe.configure({hangGuard: true}));
         await page.evaluate(() => {window.sdkPendingNavigation = window.sdkProbe.navigate("never").then(() => "allowed", () => "rejected");});
         await until(value => value.guardCalls > 0, "Pending guard missing");
@@ -316,7 +330,7 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         assert(await page.evaluate(() => window.sdkPendingNavigation) === "rejected", "Prior pending guard did not settle");
         return frame;
     });
-    await baseCase("unmount-open-popup", async () => {
+    await behaviorCase("unmount-open-popup", async () => {
         await open(0);
         await openChoice();
         await page.evaluate(() => window.sdkProbe.unmount());
@@ -327,8 +341,8 @@ export async function runSdkBrowserMatrix(page, base = "http://127.0.0.1:5199", 
         invariants(remounted);
         return {disposed, remounted};
     });
-    for (const theme of themes) for (const locale of locales) for (const width of widths) {
-        const configuration = {theme, locale, width};
+    for (const configuration of sliced) {
+        const {theme, locale, width} = configuration;
         const prefix = ["preferences", theme, locale, width].join("/");
         let prepared = false;
         const prepare = async () => {if (!prepared) {await setup(configuration); prepared = true;}};
