@@ -149,8 +149,10 @@ async function main() {
                 diagnosticEvents += snapshot.events.filter(event => ["console-error", "page-error", "http-error", "request-failed", "diagnostic-integrity-error"].includes(event.kind)).length;
                 entry.shardDiagnostics = null;
             }
+            const failuresCount = rows.filter(row => row.status === "failed").length;
             const aggregate = {candidateOnly: true, completed: rows.length === 949 && rows.every(row => row.status === "passed"),
-                expectedConfigurations: 156, expectedRows: 949, rows, failures: rows.filter(row => row.status === "failed").length,
+                passedGate: rows.length === 949 && rows.every(row => row.status === "passed") && failuresCount === 0 && diagnosticEvents === 0,
+                expectedConfigurations: 156, expectedRows: 949, rows, failures: failuresCount,
                 passed: rows.filter(row => row.status === "passed").length, running: 0, notRun: 949 - rows.length,
                 diagnosticEventCount: diagnosticEvents, sharded: shards,
                 slices: reports.filter(Boolean).map(entry => entry.slice), startedAt: new Date().toISOString()};
@@ -158,7 +160,7 @@ async function main() {
                 if (createHash("sha256").update(await fs.readFile(filename)).digest("hex") !== expected) throw new Error("Browser input changed during execution: " + filename);
             validateReport(aggregate);
             if (diagnosticEvents > 0) throw new Error("SDK browser recorded source-associated diagnostic errors across shards");
-            await persist({...aggregate, passedGate: true, driverPassed: true, playwrightVersion: require("playwright/package.json").version, browserVersion: browser.version()});
+            await persist({...aggregate, driverPassed: true, playwrightVersion: require("playwright/package.json").version, browserVersion: browser.version()});
             console.log("SDK BROWSER MATRIX GREEN:949/949; shards=" + shards + "; buildId=" + build.buildId);
         }
     } catch (error) {
