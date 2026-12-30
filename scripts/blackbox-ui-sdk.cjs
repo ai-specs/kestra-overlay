@@ -4,6 +4,7 @@ const path = require("node:path");
 const {pathToFileURL} = require("node:url");
 const {createHash} = require("node:crypto");
 const {createDiagnostics} = require("./sdk-browser-diagnostics.cjs");
+const assert = require("node:assert/strict");
 
 function createStaticServer(directory) {
     const root = path.resolve(directory);
