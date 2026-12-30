@@ -15,9 +15,12 @@ test("canonical case keeps independent fixed request and expected URL plus exact
 test("all original 949 case IDs remain unique and behaviors execute before configurations", async () => {
     const source = await readFile(new URL("./sdk-browser-matrix.mjs", import.meta.url), "utf8");
     const expected = ["canonical-query-refresh", "host-menu-dirty", "keyboard-host-dirty", "history-back-forward-dirty", "concurrent-navigation", "save-confinement", "focus-tab-loop", "maximize-reset", "focus-fallback", "dispose-pending-dirty", "dispose-uncooperative-guard", "public-safety-abort", "unmount-open-popup"];
-    const actual = [...source.matchAll(/await baseCase\("([^"]+)"/g)].map(match => match[1]);
+    // Sharded matrix: behavior invocations go through behaviorCase, which
+    // still routes to baseCase and only the offset-0 slice executes them.
+    const actual = [...source.matchAll(/await behaviorCase\("([^"]+)"/g)].map(match => match[1]);
     assert.deepEqual(actual, expected);
-    assert(source.indexOf('await baseCase("unmount-open-popup"') < source.indexOf('for (const theme of themes)'));
+    assert(source.includes('const behaviorCase = async (name, task) => {if (!includeBehavior) return; await baseCase(name, task);}'));
+    assert(source.indexOf('await behaviorCase("unmount-open-popup"') < source.indexOf('for (const configuration of sliced)'));
     const ids = expected.map(name => "behavior/" + name);
     for (const theme of ["light", "dark", "dark-2", "system"]) for (const locale of ["en", "de", "es", "fr", "hi", "it", "ja", "ko", "pl", "pt", "pt_BR", "ru", "zh_CN"]) for (const width of [1280, 768, 390]) {
         for (const suffix of ["drawer-0", "drawer-1", "drawer-2", "drawer-3", "native-filter", "refresh-and-system"]) ids.push(`preferences/${theme}/${locale}/${width}/${suffix}`);
