@@ -911,7 +911,7 @@ scoped webserver 同一次 test 调用，保留完整矩阵。消费必须匹配
 该定向记录不代替完整构建、镜像门或根仓组合验收。
 
 
-## REQ-0417：扩展菜单与扩展接口统一按认证开放（入口 B 已接收，已实施，本地验证中、未发布）
+## REQ-0417：扩展菜单与扩展接口统一按认证开放（入口 B 已接收，已实施，已随正式镜像 3f275fa2 发布）
 
 ### 裁决
 
@@ -1071,4 +1071,4 @@ UI 单元测试矩阵不变。
 
 模式 A 回归：菜单和页面行为不变。
 
-状态：已接收、已实施，本地验证中，未发布。正式使用必须选择包含 0417 且 CI 成功的正式镜像。
+状态：已接收、已实施，已发布。包含 0417 的正式镜像为 `ghcr.io/ai-specs/kestra-overlay@sha256:3f275fa2ab271027e9991c9ecc5008e72e3183590af697e73d5731df47ca419c`（宿主提交 `361a2d6`，核对记录见 [host-release-status.md](host-release-status.md)）；`kestra-plugin-rbac` 与 `kestra-plugin-amis-apps` 的 `host-contract.properties` 已消费该镜像。
