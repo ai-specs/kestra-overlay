@@ -237,6 +237,12 @@ OSS 已有机制和已发布契约，区分宿主机制缺失、扩展业务实�
    随扩展仓出仓收窄，必须写明收窄后剩什么）；`reserved` 只出现在 manifest（待激活点，
    对应 `docs/oss-ee-gap.md` §4，无 patch 文件）。
 4. **manifest 同步**：增/删/改 patch 必须同步 `patches/manifest.tsv`；两处不一致 = FAIL。
+   第 7 列（证据与状态）是便览：`check-patches.sh` 不读取它，任何判断不得以它为依据。
+   当前发布状态从克隆重建：补丁最后一次变更 `git log -1 --format=%h -- patches/<域>/<文件>`；
+   正式宿主提交与镜像取 `docs/host-release-status.md` 表；该变更是正式宿主提交的祖先
+   （`git merge-base --is-ancestor`）即已随该镜像发布，否则为候选。状态文字随下一次补丁或
+   工具提交一并同步进 manifest，不为同步状态单独推送——manifest 在 `paths-ignore` 之外，
+   单独推送会触发完整构建与 `promote`。
 5. patch 只含统一 diff 与头部注释；禁止冲突标记、尾随垃圾、二进制。
 6. **形态绑定**（2026-10-07 增补）：manifest、patch 头部、差异表 §4 的一切移除条件/触发
    条件必须绑定**可观察的形态事件**（如「R-CLASSPATH-MERGE 落地」「上游向 OSS 开放 X」），
